@@ -2,6 +2,14 @@ import AppKit
 import SwiftUI
 
 @main
+enum Entry {
+    static func main() {
+        // MCP mode for Claude: no window, no Dock icon, stdout carries only protocol messages.
+        if CommandLine.arguments.contains("--mcp") { PhotoBackupMCP.serve() }
+        PhonePhotoBackupApp.main()
+    }
+}
+
 struct PhonePhotoBackupApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
     @State private var model = BackupModel()
@@ -12,6 +20,7 @@ struct PhonePhotoBackupApp: App {
             ContentView()
                 .environment(model)
                 .environment(updater)
+                .onAppear { LocalAPI.shared.start(model) }
         }
         .windowResizability(.contentMinSize)
         .commands {
@@ -20,6 +29,7 @@ struct PhonePhotoBackupApp: App {
                 Toggle("Check for Updates Automatically", isOn: $updater.checksAutomatically)
                 Divider()
                 LanguageMenu(model: model)
+                Button("Connect to Claude (MCP)…") { PhotoBackupMCP.connectToClaude() }
             }
             CommandGroup(replacing: .newItem) {
                 Button("Choose Source Folder…") { model.chooseSource() }
@@ -66,7 +76,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationDidFinishLaunching(_ notification: Notification) {
         // Needed when launched via `swift run` (no .app bundle).
         NSApp.setActivationPolicy(.regular)
+        ReopenHere.install()
+        // Opened in the background by the MCP (Claude): don't jump in front of the user.
+        if CommandLine.arguments.contains(PhotoBackupMCP.launchedFlag) { return }
         NSApp.activate()
+        // Show the window on the screen the mouse is on at launch too.
+        DispatchQueue.main.async { self.bringAtLaunch() }
+    }
+
+    /// On a slow launch the window may not exist yet; retry until it does (up to ~10 s).
+    private func bringAtLaunch(triesLeft: Int = 40) {
+        if ReopenHere.bring() || triesLeft <= 0 { return }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { self.bringAtLaunch(triesLeft: triesLeft - 1) }
+    }
+
+    /// Clicking the Dock icon reuses the existing window and brings it to the mouse's screen and current Space.
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+        !ReopenHere.bring()
     }
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }

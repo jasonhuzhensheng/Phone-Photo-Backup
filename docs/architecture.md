@@ -28,6 +28,8 @@
 | `Sources/BackupCore/AppUpdate.swift` | 版本号比较、解析 GitHub `releases/latest`、选出 `Phone-Photo-Backup-<版本>.zip` 及其 SHA-256（GitHub 的 `digest`，或发布说明里的 `SHA-256:` 行）；校验并解压下载（SHA-256、包标识、版本、`codesign --verify --strict --deep`）；生成替换脚本（等旧进程退出 → 旧包移开 → 新包移入，失败放回 → 重新打开 → 清理） | 不联网；只在临时目录和应用所在位置操作 |
 | `Sources/PhonePhotoBackup/Updater.swift` | 检查更新（启动时每天最多一次，可关闭；菜单“检查更新…”）、更新窗口、下载进度、调用核心校验、启动替换脚本后退出 | 只在用户点“安装并重启”且没有备份或导入进行时安装；自检模式和无 bundle 运行时不检查 |
 | `Sources/PhonePhotoBackup/AppLanguage.swift` | 应用菜单「语言」：跟随系统 / English / 简体中文，写入本应用的 `AppleLanguages`，提示重新打开 | 只改本应用设置；有备份或导入进行时不重新打开 |
+| `Sources/BackupCore/BackupIndex.swift` | 只读索引：从备份位置里各备份的清单得到每个备份的文件数、大小、上次备份时间，以及全部备份副本（路径、手机上的路径、大小、首次备份时间） | 只读清单，不打开媒体文件 |
+| `Sources/PhonePhotoBackup/PhotoBackupMCP.swift`、`McpKit.swift` | 给 Claude 用的 MCP：`PhonePhotoBackup --mcp` 走标准输入输出（入口 `Entry.main` 在建任何窗口前判断）。`get_backup_status`、`find_backed_up_photos` 在 MCP 进程里直接读清单（查找时读照片 EXIF/视频元数据取拍摄日期，返回缩略图）；`start_backup` 转发给正在运行的 App 的本机接口 `127.0.0.1:47823`（`LocalAPI`：`GET /status`、`POST /backup`），App 没开就 `open -g` 带 `--launched-by-mcp` 在后台打开（此时不抢前台）。应用菜单「接入 Claude（MCP）…」一键写入 Claude Code 和 Claude 桌面版 | 不带 `confirm: true` 只扫描预览；确认后走和界面相同的 `startBackup`，跳过检查清单（MCP 不做任何删除）；`source_path` 只这次用，不改保存的来源；只监听 127.0.0.1 |
 | `Sources/PhonePhotoBackup/SelfCheck.swift` | 开发自检：设置 `PPB_SNAPSHOT_DIR` 时自动运行流程并保存窗口截图 | 默认不启用 |
 | `Resources/`、`scripts/` | Info.plist、en/zh-Hans 本地化；打包 `.app`、生成图标 | — |
 | `Tests/BackupCoreTests/` | 用临时模拟字节测试复制、跳过、冲突、清单、重叠路径、符号链接、元数据、取消；用模拟设备测试设备来源的复制、免重读、冲突、下载不完整/失败、取消与继续、路径清理 | 不访问私人照片或真实设备 |
@@ -48,4 +50,4 @@
 
 ## 安全与限制
 
-来源与实际备份目录不得相互嵌套。失败时保留原件并清理未完成的临时文件。用户可随时停止；已完成的文件写入清单，再次运行即继续。当前没有恢复、加密或安卓 MTP 支持；「照片」只做导入，不读取图库内容做备份。设备来源无法像文件夹那样对源文件重读校验：完整性依靠 ImageCaptureCore 的下载结果、与设备报告大小一致的检查，以及写盘后计算并记录的 SHA-256。目的盘的可靠性、容量和加密由用户负责。应用为 ad-hoc 签名，未经 Apple 公证。唯一的网络请求是检查更新（`api.github.com`）和下载更新包；更新的可信度依靠 HTTPS 和 GitHub 发布页给出的 SHA-256，ad-hoc 签名只能证明包未被改动，不能证明来源。
+来源与实际备份目录不得相互嵌套。失败时保留原件并清理未完成的临时文件。用户可随时停止；已完成的文件写入清单，再次运行即继续。当前没有恢复、加密或安卓 MTP 支持；「照片」只做导入，不读取图库内容做备份。设备来源无法像文件夹那样对源文件重读校验：完整性依靠 ImageCaptureCore 的下载结果、与设备报告大小一致的检查，以及写盘后计算并记录的 SHA-256。目的盘的可靠性、容量和加密由用户负责。应用为 ad-hoc 签名，未经 Apple 公证。本机接口 47823 只监听 127.0.0.1，任何本机程序都能通过它预览或发起备份（与菜单里点“开始备份”效果相同，不删除东西）。唯一的网络请求是检查更新（`api.github.com`）和下载更新包；更新的可信度依靠 HTTPS 和 GitHub 发布页给出的 SHA-256，ad-hoc 签名只能证明包未被改动，不能证明来源。

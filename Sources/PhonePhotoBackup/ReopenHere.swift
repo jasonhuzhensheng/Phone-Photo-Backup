@@ -1,0 +1,106 @@
+import AppKit
+
+/// 点图标在当前位置打开：复用已有窗口，跟到鼠标所在的屏幕和当前桌面（Space）。
+/// 用法：启动时调 `ReopenHere.install()`；
+/// `applicationShouldHandleReopen` 里 `return !ReopenHere.bring()`。
+/// 本项目用 Swift 6 严格并发：整个类型标成 @MainActor，通知回调（已在主队列）用 assumeIsolated 进来，逻辑与模板一致。
+@MainActor
+enum ReopenHere {
+    private static var observer: NSObjectProtocol?
+    private static var miniObserver: NSObjectProtocol?
+
+    /// 启动时调用一次。之后每个主窗口都会在 App 被激活时跟到当前桌面，
+    /// 而不是把人带去窗口原来所在的桌面。
+    static func install() {
+        guard observer == nil else { return }
+        observer = NotificationCenter.default.addObserver(
+            forName: NSWindow.didBecomeKeyNotification, object: nil, queue: .main
+        ) { note in
+            nonisolated(unsafe) let object = note.object   // 回调已在主线程
+            MainActor.assumeIsolated {
+                if let w = object as? NSWindow { mark(w) }
+            }
+        }
+        // 最小化的窗口还原时（点图标或点 Dock 里的缩略图），也跟到鼠标所在的屏幕。
+        // SwiftUI 在窗口全部最小化时会自己处理点图标，不经过 applicationShouldHandleReopen，所以在这里接。
+        miniObserver = NotificationCenter.default.addObserver(
+            forName: NSWindow.didDeminiaturizeNotification, object: nil, queue: .main
+        ) { note in
+            nonisolated(unsafe) let object = note.object   // 回调已在主线程
+            MainActor.assumeIsolated {
+                if let w = object as? NSWindow, isMainWindow(w), let screen = mouseScreen() { follow(w, to: screen) }
+            }
+        }
+        NSApp.windows.forEach(mark)
+    }
+
+    /// 把已有窗口带到当前屏幕和当前桌面并置前。没有可用窗口时返回 false，交给系统默认处理（新开窗口）。
+    @discardableResult
+    static func bring() -> Bool {
+        let all = NSApp.windows.filter(isMainWindow)
+        var targets = all.filter { $0.isVisible || $0.isMiniaturized }
+        // 窗口都被关掉了：重新显示一个，不新开第二个。
+        if targets.isEmpty, let closed = all.first(where: { !isSettings($0) }) { targets = [closed] }
+        guard !targets.isEmpty else { return false }
+
+        let screen = mouseScreen()
+        for w in targets {
+            mark(w)
+            if w.isMiniaturized { w.deminiaturize(nil) } else if let screen { follow(w, to: screen) }
+        }
+        let front = targets.first(where: { $0.isMainWindow }) ?? targets[0]
+        for w in targets where w !== front { w.orderFront(nil) }
+        front.makeKeyAndOrderFront(nil)
+        NSApp.activate(ignoringOtherApps: true)
+        return true
+    }
+
+    /// 窗口不在目标屏幕上就挪过去。
+    private static func follow(_ w: NSWindow, to screen: NSScreen) {
+        guard w.screen != screen, !w.styleMask.contains(.fullScreen) else { return }
+        move(w, to: screen)
+        // 系统恢复窗口位置有时会晚一步把它放回原处，过一会儿再确认几次。
+        for delay in [0.25, 0.7, 1.4] {
+            DispatchQueue.main.asyncAfter(deadline: .now() + delay) {
+                if w.isVisible, !w.isMiniaturized, w.screen != screen { move(w, to: screen) }
+            }
+        }
+    }
+
+    private static func isMainWindow(_ w: NSWindow) -> Bool {
+        w.canBecomeMain && !(w is NSPanel) && w.styleMask.contains(.titled)
+    }
+
+    private static func isSettings(_ w: NSWindow) -> Bool {
+        (w.identifier?.rawValue ?? "").localizedCaseInsensitiveContains("settings")
+    }
+
+    private static func mark(_ w: NSWindow) {
+        guard isMainWindow(w), !w.styleMask.contains(.fullScreen),
+              !w.collectionBehavior.contains(.canJoinAllSpaces) else { return }
+        w.collectionBehavior.insert(.moveToActiveSpace)
+    }
+
+    private static func mouseScreen() -> NSScreen? {
+        let p = NSEvent.mouseLocation
+        return NSScreen.screens.first { NSMouseInRect(p, $0.frame, false) } ?? NSScreen.main
+    }
+
+    /// 挪到目标屏幕：尺寸不超过可见区域，保持在原屏幕上的相对位置。
+    private static func move(_ w: NSWindow, to screen: NSScreen) {
+        let area = screen.visibleFrame
+        var f = w.frame
+        f.size.width = min(f.width, area.width)
+        f.size.height = min(f.height, area.height)
+        if let old = w.screen?.visibleFrame, old.width > f.width, old.height > f.height {
+            let rx = (w.frame.minX - old.minX) / (old.width - w.frame.width)
+            let ry = (w.frame.minY - old.minY) / (old.height - w.frame.height)
+            f.origin.x = area.minX + max(0, min(1, rx)) * (area.width - f.width)
+            f.origin.y = area.minY + max(0, min(1, ry)) * (area.height - f.height)
+        } else {
+            f.origin.x = area.midX - f.width / 2
+            f.origin.y = area.midY - f.height / 2
+        }
+        w.setFrame(f, display: true)
+    }
+}

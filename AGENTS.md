@@ -47,7 +47,10 @@ swift test                      # 运行测试
 scripts/build-app.sh            # 打包 build/Phone Photo Backup.app
 scripts/release.sh [说明文件]   # 发布 GitHub Release（先改 Info.plist 版本号、提交并推送；对外发布，需用户同意）
 swift run PhonePhotoBackup      # 开发时无 bundle 启动（英文界面）
+"build/Phone Photo Backup.app/Contents/MacOS/PhonePhotoBackup" --mcp   # MCP 模式（给 Claude 用，名 photobackup，App 本机接口 127.0.0.1:47823）
 ```
+
+测试 MCP 发起备份不要用用户真实的备份位置：先退出 App，用 `open -g -b io.github.jasonhuzhensheng.PhonePhotoBackup --args --launched-by-mcp -destinationPath <临时目录> -importToPhotos NO -autoStartOnConnect NO` 打开，再对临时模拟文件夹调 `start_backup`（`source_path`）；状态和查找工具用 `backup_location` 参数指向临时目录。
 
 界面状态写法：跨视图共享的状态放在 `BackupModel`（`@Observable`），视图私有的状态（拖放高亮、展开/折叠等）用标准 `@State`；应用入口用 `@State` 持有模型并通过 `.environment` 下发。新增界面文字时同步更新 `Resources/zh-Hans.lproj/Localizable.strings`。
 

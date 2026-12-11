@@ -138,10 +138,11 @@ final class BackupModel {
 
     // MARK: Folder selection
 
-    func setSource(_ url: URL) {
+    /// With `remember: false` (a folder given through MCP) the saved source folder is left as it is.
+    func setSource(_ url: URL, remember: Bool = true) {
         guard !isBusy else { return }
         source = .folder(url)
-        UserDefaults.standard.set(url.path, forKey: Self.sourceKey)
+        if remember { UserDefaults.standard.set(url.path, forKey: Self.sourceKey) }
         invalidatePlan()
     }
 
