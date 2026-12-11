@@ -48,6 +48,8 @@ scripts/build-app.sh            # 打包 build/Phone Photo Backup.app
 scripts/release.sh [说明文件]   # 发布 GitHub Release（先改 Info.plist 版本号、提交并推送；对外发布，需用户同意）
 swift run PhonePhotoBackup      # 开发时无 bundle 启动（英文界面）
 "build/Phone Photo Backup.app/Contents/MacOS/PhonePhotoBackup" --mcp   # MCP 模式（给 Claude 用，名 photobackup，App 本机接口 127.0.0.1:47823）
+photobackup --tools                                  # 命令行：同一套工具（短命令在 ~/.local/bin，由菜单「接入 Claude（MCP）…」安装）
+photobackup get_backup_status                        # 等同于 <可执行文件> --tool get_backup_status；改东西的要带 confirm=true
 ```
 
 测试 MCP 发起备份不要用用户真实的备份位置：先退出 App，用 `open -g -b io.github.jasonhuzhensheng.PhonePhotoBackup --args --launched-by-mcp -destinationPath <临时目录> -importToPhotos NO -autoStartOnConnect NO` 打开，再对临时模拟文件夹调 `start_backup`（`source_path`）；状态和查找工具用 `backup_location` 参数指向临时目录。

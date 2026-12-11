@@ -13,6 +13,15 @@
 //   }
 //   // App 里的「设置 → MCP 接入」：McpKit.installClaude(name:) 一键写入 Claude Code + Claude 桌面版
 //
+// 同一套工具同时提供命令行（推荐写法，替代上面的 if）：
+//   McpKit.handleCommandLine(name: ..., title: ..., version: ..., instructions: ..., tools: [...])
+//   放在 main / App.init 最前面：带 --mcp 进 MCP 模式，带 --tool / --tools 跑命令行后退出，都没有就直接返回、照常启动 App。
+//     App --tools                                列出工具和参数
+//     App --tool scan path=~/Downloads limit=20  调一个工具（值按 JSON 解析：数字、true/false、[..] 数组，其余当字符串）
+//     App --tool scan --args '{"path":"/tmp"}'   用 JSON 传参数
+//     App --tool scan ... --json                 输出完整结果 JSON（脚本用）
+//   改东西的工具同样先预览，带 confirm=true 才执行。出错退出码 1；图片保存到临时目录并打印路径。
+//
 // 工具需要 App 正在运行的状态时：App 开一个 127.0.0.1 的本机接口，工具里用 McpKit.request(...) 调它，
 // 连不上会用 bundleID 在后台打开 App 再重试（同 AI作图）。
 
@@ -141,6 +150,128 @@ enum McpKit {
     }
 
     static func log(_ s: String) { FileHandle.standardError.write(Data((s + "\n").utf8)) }
+
+    // MARK: 命令行入口（同一套工具）
+
+    /// 带 --mcp：进 MCP 模式（不返回）；带 --tool / --tools：跑命令行并退出；都没有：直接返回，照常启动 App。
+    static func handleCommandLine(name: String, title: String, version: String, instructions: String,
+                                  tools: @autoclosure () -> [McpTool]) {
+        let argv = CommandLine.arguments
+        if argv.contains("--mcp") { serve(name: name, title: title, version: version, instructions: instructions, tools: tools()) }
+        guard argv.contains("--tool") || argv.contains("--tools") else { return }
+        configure(name: name, title: title, version: version, instructions: instructions, tools: tools())
+        exit(runCLI(Array(argv.dropFirst())))
+    }
+
+    static func runCLI(_ argv: [String]) -> Int32 {
+        let out = FileHandle.standardOutput
+        func say(_ s: String) { out.write(Data((s + "\n").utf8)) }
+
+        if argv.contains("--tools") || argv.last == "--tool" {
+            say("\(info["title"] ?? "")（\(info["name"] ?? "")）的工具：\n")
+            for t in tools {
+                let req = Set(t.required)
+                say("\(t.name)\(t.readOnly ? "" : "  [会改东西：先预览，confirm=true 才执行]")")
+                say("  \(t.description.replacingOccurrences(of: "\n", with: "\n  "))")
+                for (k, p) in t.properties.sorted(by: { $0.key < $1.key }) {
+                    let s = p.schema
+                    say("    \(k)=<\(s["type"] ?? "")>\(req.contains(k) ? "（必填）" : "")  \(s["description"] ?? "")")
+                }
+                say("")
+            }
+            return 0
+        }
+
+        guard let i = argv.firstIndex(of: "--tool"), i + 1 < argv.count else { log("用法：--tool <工具名> [参数=值…] [--args JSON] [--json]"); return 2 }
+        let name = argv[i + 1]
+        guard let tool = tools.first(where: { $0.name == name }) else {
+            log("未知工具 \(name)。可用：\(tools.map(\.name).joined(separator: "、"))"); return 2
+        }
+        var args: [String: Any] = [:]
+        var jsonOut = false
+        var rest = Array(argv[(i + 2)...])
+        while !rest.isEmpty {
+            let a = rest.removeFirst()
+            if a == "--json" { jsonOut = true; continue }
+            if a == "--args", !rest.isEmpty {
+                let s = rest.removeFirst()
+                guard let o = (try? JSONSerialization.jsonObject(with: Data(s.utf8))) as? [String: Any] else { log("--args 不是 JSON 对象"); return 2 }
+                args.merge(o) { _, b in b }
+                continue
+            }
+            guard let eq = a.firstIndex(of: "=") else { log("参数要写成 名=值：\(a)"); return 2 }
+            let k = String(a[..<eq]), v = String(a[a.index(after: eq)...])
+            args[k] = parseValue(v, type: tool.properties[k]?.schema["type"] as? String)
+        }
+        if let missing = tool.required.first(where: { args[$0] == nil }) { log("缺少必填参数 \(missing)"); return 2 }
+
+        let result: McpResult
+        do { result = try tool.run(McpArgs(raw: args)) } catch { result = .fail("出错：\(error.localizedDescription)") }
+
+        if jsonOut {
+            say(pretty(result.dict))
+        } else {
+            for c in result.content {
+                if c["type"] as? String == "text", let t = c["text"] as? String { say(t) }
+                else if c["type"] as? String == "image", let b = c["data"] as? String, let d = Data(base64Encoded: b) {
+                    let ext = (c["mimeType"] as? String)?.contains("png") == true ? "png" : "jpg"
+                    let url = FileManager.default.temporaryDirectory.appendingPathComponent("\(info["name"] ?? "mcp")-\(UUID().uuidString.prefix(8)).\(ext)")
+                    try? d.write(to: url)
+                    say("[图片] \(url.path)")
+                }
+            }
+        }
+        return result.isError ? 1 : 0
+    }
+
+    /// 在 ~/.local/bin/<name> 装一个短命令：`<name> <工具> 参数=值…`、`<name> --tools`。
+    /// 只是转发到 App 可执行文件，App 挪位置或重装后再调一次即可。已有同名的非本工具文件时不覆盖并抛错。
+    static func installCLI(name: String) throws {
+        let dir = NSHomeDirectory() + "/.local/bin"
+        let path = dir + "/" + name
+        let marker = "# McpKit CLI shim"
+        if let old = try? String(contentsOfFile: path, encoding: .utf8), !old.contains(marker) {
+            throw NSError(domain: "McpKit", code: 2, userInfo: [NSLocalizedDescriptionKey: "\(path) 已存在且不是 McpKit 装的，没有覆盖"])
+        }
+        try FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true)
+        let script = """
+        #!/bin/sh
+        \(marker)（\(info["title"] ?? name)）
+        APP='\(executable.replacingOccurrences(of: "'", with: "'\\''"))'
+        case "$1" in
+          ""|-h|--help|--tools) exec "$APP" --tools ;;
+          --*) exec "$APP" "$@" ;;
+          *) exec "$APP" --tool "$@" ;;
+        esac
+
+        """
+        try script.write(toFile: path, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: path)
+    }
+
+    static func uninstallCLI(name: String) {
+        let path = NSHomeDirectory() + "/.local/bin/" + name
+        if let s = try? String(contentsOfFile: path, encoding: .utf8), s.contains("# McpKit CLI shim") {
+            try? FileManager.default.removeItem(atPath: path)
+        }
+    }
+
+    /// 命令行值：按参数类型转换；没有类型时尝试 JSON（数字、布尔、数组），否则当字符串。~ 开头展开成家目录。
+    static func parseValue(_ v: String, type: String?) -> Any {
+        let s = v.hasPrefix("~") ? (v as NSString).expandingTildeInPath : v
+        switch type {
+        case "string": return s
+        case "integer": return Int(s) ?? s
+        case "number": return Double(s) ?? s
+        case "boolean": return ["true", "1", "yes", "y"].contains(s.lowercased())
+        case "array":
+            if let a = try? JSONSerialization.jsonObject(with: Data(s.utf8)) as? [Any] { return a }
+            return s.split(separator: ",").map { String($0).hasPrefix("~") ? (String($0) as NSString).expandingTildeInPath : String($0) }
+        default:
+            if let o = try? JSONSerialization.jsonObject(with: Data(s.utf8), options: .fragmentsAllowed), !(o is String) { return o }
+            return s
+        }
+    }
 
     // MARK: 调用正在运行的 App（本机接口）
 

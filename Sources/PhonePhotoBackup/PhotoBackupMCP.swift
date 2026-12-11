@@ -6,7 +6,7 @@ import ImageIO
 import Network
 
 // MCP for Claude (see ~/.claude/snippets/MCP-SPEC.md): `PhonePhotoBackup --mcp` speaks JSON-RPC over
-// stdin/stdout. Status and search read the backup manifests directly; starting a backup is forwarded
+// stdin/stdout; the same tools run from the command line (`--tool <name> key=value`, short command `photobackup`). Status and search read the backup manifests directly; starting a backup is forwarded
 // to the running app on 127.0.0.1:47823 (launched in the background when needed), because the app
 // owns the phone connection and shows progress.
 
@@ -17,11 +17,16 @@ enum PhotoBackupMCP {
     /// Passed when the MCP launches the app, so the app does not jump in front of the user.
     static let launchedFlag = "--launched-by-mcp"
 
-    static var defaults: UserDefaults { UserDefaults(suiteName: bundleID) ?? .standard }
+    /// The app's settings, also when run outside the bundle (`swift run`).
+    static var defaults: UserDefaults {
+        Bundle.main.bundleIdentifier == bundleID ? .standard : UserDefaults(suiteName: bundleID) ?? .standard
+    }
 
-    static func serve() -> Never {
+    /// `--mcp`: MCP over stdio; `--tool`/`--tools`: command line (scripts, scheduled backups), then exit.
+    /// Otherwise returns and the app starts normally.
+    static func handleCommandLine() {
         let version = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "dev"
-        McpKit.serve(
+        McpKit.handleCommandLine(
             name: name, title: "手机照片备份", version: version,
             instructions: """
             本机「手机照片备份」App：把 iPhone 照片视频（USB 直连或导出的文件夹）备份到本地位置。\
@@ -457,11 +462,15 @@ extension PhotoBackupMCP {
         let alert = NSAlert()
         do {
             try McpKit.installClaude(name: name)
+            try McpKit.installCLI(name: name)
             alert.messageText = String(localized: "Connected to Claude")
-            alert.informativeText = String(localized: "Claude Code and the Claude desktop app can now check backups, find backed-up photos and start a backup (after a preview you confirm). Restart Claude to load it.")
+            alert.informativeText = String(localized: "Claude Code and the Claude desktop app can now check backups, find backed-up photos and start a backup (after a preview you confirm). Restart Claude to load it. The same tools are available in Terminal as the photobackup command.")
             alert.addButton(withTitle: String(localized: "OK"))
             alert.addButton(withTitle: String(localized: "Disconnect"))
-            if alert.runModal() == .alertSecondButtonReturn { try McpKit.uninstallClaude(name: name) }
+            if alert.runModal() == .alertSecondButtonReturn {
+                try McpKit.uninstallClaude(name: name)
+                McpKit.uninstallCLI(name: name)
+            }
         } catch {
             alert.messageText = String(localized: "Could not connect to Claude")
             alert.informativeText = error.localizedDescription

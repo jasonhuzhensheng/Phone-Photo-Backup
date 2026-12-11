@@ -4,8 +4,8 @@ import SwiftUI
 @main
 enum Entry {
     static func main() {
-        // MCP mode for Claude: no window, no Dock icon, stdout carries only protocol messages.
-        if CommandLine.arguments.contains("--mcp") { PhotoBackupMCP.serve() }
+        // MCP (--mcp) or command line (--tool/--tools): no window, no Dock icon; exits when done.
+        PhotoBackupMCP.handleCommandLine()
         PhonePhotoBackupApp.main()
     }
 }
