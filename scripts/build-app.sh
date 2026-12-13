@@ -24,7 +24,10 @@ swift scripts/make-icon.swift build/AppIcon.iconset
 iconutil -c icns build/AppIcon.iconset -o "$APP/Contents/Resources/AppIcon.icns"
 
 echo "▸ Signing (ad-hoc)…"
-codesign --force --sign - --timestamp=none "$APP"
+# 用钥匙串里固定的开发证书签名：隐私权限按签名记，ad-hoc 每次重新编译 cdhash 都变、权限就丢；没有证书才退回 ad-hoc
+SIGN_ID="${SIGN_IDENTITY:-$(security find-identity -v -p codesigning 2>/dev/null | awk '/"Apple Development: /{print $2; exit}')}"
+xattr -cr "$APP"
+codesign --force --sign "${SIGN_ID:--}" --timestamp=none "$APP"
 codesign --verify --strict "$APP"
 
 if [[ "${1:-}" == "--install" ]]; then
