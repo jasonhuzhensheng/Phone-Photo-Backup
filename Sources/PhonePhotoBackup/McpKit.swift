@@ -275,14 +275,14 @@ enum McpKit {
 
     // MARK: 调用正在运行的 App（本机接口）
 
-    /// 请求 App 的 127.0.0.1 接口；连不上就用 bundleID 在后台打开 App，最多等 wait 秒
+    /// 请求 App 的 127.0.0.1 接口；连不上就用 bundleID 在后台打开 App（不弹窗口），最多等 wait 秒
     static func request(port: UInt16, _ path: String, body: [String: Any]? = nil, bundleID: String? = nil,
                         timeout: Double = 30, wait: Int = 40) -> [String: Any]? {
         if let r = http(port: port, path, body: body, timeout: timeout) { return r }
         guard let bundleID else { return nil }
         let p = Process()
         p.executableURL = URL(fileURLWithPath: "/usr/bin/open")
-        p.arguments = ["-g", "-b", bundleID]
+        p.arguments = ["-g", "-j", "-b", bundleID, "--args", "--background"]   // 后台拉起：不弹窗口、不抢焦点
         try? p.run(); p.waitUntilExit()
         for _ in 0..<wait {
             Thread.sleep(forTimeInterval: 1)

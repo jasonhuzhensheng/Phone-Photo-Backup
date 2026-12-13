@@ -7,12 +7,16 @@ import AppKit
 @MainActor
 enum ReopenHere {
     private static var observer: NSObjectProtocol?
+    /// 带 --background 启动的（MCP 调用时在后台拉起）
+    static let launchedInBackground = CommandLine.arguments.contains("--background")
     private static var miniObserver: NSObjectProtocol?
 
     /// 启动时调用一次。之后每个主窗口都会在 App 被激活时跟到当前桌面，
     /// 而不是把人带去窗口原来所在的桌面。
     static func install() {
         guard observer == nil else { return }
+        // 被 MCP / 网关在后台拉起时（open -g -j … --args --background）：藏起来，不显示窗口、不抢焦点
+        if launchedInBackground { DispatchQueue.main.async { if !NSApp.isActive { NSApp.hide(nil) } } }
         observer = NotificationCenter.default.addObserver(
             forName: NSWindow.didBecomeKeyNotification, object: nil, queue: .main
         ) { note in
@@ -37,6 +41,8 @@ enum ReopenHere {
     /// 把已有窗口带到当前屏幕和当前桌面并置前。没有可用窗口时返回 false，交给系统默认处理（新开窗口）。
     @discardableResult
     static func bring() -> Bool {
+        // 后台拉起、Jason 还没点过图标（App 没被激活）：启动时这次 bring 不显示窗口
+        if launchedInBackground && !NSApp.isActive { return true }
         let all = NSApp.windows.filter(isMainWindow)
         var targets = all.filter { $0.isVisible || $0.isMiniaturized }
         // 窗口都被关掉了：重新显示一个，不新开第二个。
