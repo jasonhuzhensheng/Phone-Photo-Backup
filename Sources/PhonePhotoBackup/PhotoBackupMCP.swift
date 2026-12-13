@@ -26,6 +26,7 @@ enum PhotoBackupMCP {
     /// Otherwise returns and the app starts normally.
     static func handleCommandLine() {
         let version = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "dev"
+        McpKit.uses = uses
         McpKit.handleCommandLine(
             name: name, title: "手机照片备份", version: version,
             instructions: """
@@ -36,6 +37,9 @@ enum PhotoBackupMCP {
             tools: tools)
     }
 
+    /// 不调别的 App（MCP-SPEC 10j 第 5 条：登记时带 uses，没有就空数组）
+    static let uses: [String] = []
+
     static var tools: [McpTool] {
         [
             McpTool(
@@ -45,6 +49,7 @@ enum PhotoBackupMCP {
                 是否备份后导入「照片」；App 正在运行时还返回当前进度和已连接的手机。只读，瞬间返回。
                 """,
                 properties: ["backup_location": .string("可选：备份位置文件夹的路径，默认用 App 里设置的")],
+                meta: ["capability": "看备份状态"],
                 run: status),
             McpTool(
                 name: "find_backed_up_photos",
@@ -62,6 +67,7 @@ enum PhotoBackupMCP {
                     "thumbnails": .integer("附几张缩略图，默认 4，最多 8，0 为不要"),
                     "backup_location": .string("可选：备份位置文件夹的路径，默认用 App 里设置的"),
                 ],
+                meta: ["capability": "找照片"],
                 run: find),
             McpTool(
                 name: "start_backup",
@@ -78,6 +84,8 @@ enum PhotoBackupMCP {
                     "confirm": .boolean("true 才真正开始备份；不给或 false 只预览"),
                 ],
                 readOnly: false,
+                // 只复制不删，但会写备份位置、可能接着导入「照片」：保留先预览、带 confirm 才开始
+                meta: ["capability": "开始备份"],
                 run: startBackup),
         ]
     }
@@ -457,11 +465,11 @@ extension BackupModel {
 // MARK: - One-click setup (app menu)
 
 extension PhotoBackupMCP {
-    /// Registers `--mcp` with Claude Code (`claude mcp add -s user`) and the Claude desktop app.
+    /// Registers `--mcp` with the MCP gateway (MCP-SPEC 6; Claude reaches it through the gateway).
     @MainActor static func connectToClaude() {
         let alert = NSAlert()
         do {
-            try McpKit.installClaude(name: name)
+            McpKit.installGateway(name: name, title: "手机照片备份", version: Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "")
             try McpKit.installCLI(name: name)
             alert.messageText = String(localized: "Connected to Claude")
             alert.informativeText = String(localized: "Claude Code and the Claude desktop app can now check backups, find backed-up photos and start a backup (after a preview you confirm). Restart Claude to load it. The same tools are available in Terminal as the photobackup command.")
