@@ -2,7 +2,7 @@ import AppKit
 
 /// 点图标在当前位置打开：复用已有窗口，跟到鼠标所在的屏幕和当前桌面（Space）。
 /// 用法：启动时调 `ReopenHere.install()`；
-/// `applicationShouldHandleReopen` 里 `return !ReopenHere.bring()`。
+/// `applicationShouldHandleReopen` 里 `return ReopenHere.handleReopen()`。
 /// 本项目用 Swift 6 严格并发：整个类型标成 @MainActor，通知回调（已在主队列）用 assumeIsolated 进来，逻辑与模板一致。
 @MainActor
 enum ReopenHere {
@@ -38,11 +38,33 @@ enum ReopenHere {
         NSApp.windows.forEach(mark)
     }
 
+    /// `applicationShouldHandleReopen` 里直接 `return ReopenHere.handleReopen()`。
+    /// App 已经在运行时，系统每次 `open` 它都会发一个「重新打开」事件，后台的 `open -g`（MCP、网关、
+    /// 菜单栏管家查状态时拉起）也一样。只看这个事件就弹窗口，窗口会跳到鼠标当时所在的屏幕上。
+    /// 这里分开两种：前台打开（访达双击、`open` 不带 -g、管家面板点一下）事件里带「要激活」标记 'aapd'；
+    /// 点 Dock 图标时 App 已被激活。只有这两种才显示窗口，后台打开一律不弹。
+    static func handleReopen() -> Bool {
+        if userAskedReopen() { return !bring(userAsked: true) }
+        // 激活有时晚一步到：稍后再看一次，真被激活了才显示
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { if NSApp.isActive { bring(userAsked: true) } }
+        return false
+    }
+
+    /// 这次「重新打开」是不是用户要打开（前台 open 带 'aapd'，或点 Dock 图标时 App 已被激活）。
+    /// 自己写 applicationShouldHandleReopen 的 App，开头先 `guard ReopenHere.userAskedReopen() else { return ReopenHere.handleReopen() }`。
+    static func userAskedReopen() -> Bool {
+        let aapd = NSAppleEventManager.shared().currentAppleEvent?
+            .paramDescriptor(forKeyword: AEKeyword(0x6161_7064))?.booleanValue ?? false   // 'aapd'
+        return aapd || NSApp.isActive
+    }
+
     /// 把已有窗口带到当前屏幕和当前桌面并置前。没有可用窗口时返回 false，交给系统默认处理（新开窗口）。
+    /// userAsked：确定是用户要打开（前台 open / 点图标），后台拉起的也要显示
     @discardableResult
-    static func bring() -> Bool {
+    static func bring(userAsked: Bool = false) -> Bool {
         // 后台拉起、Jason 还没点过图标（App 没被激活）：启动时这次 bring 不显示窗口
-        if launchedInBackground && !NSApp.isActive { return true }
+        if launchedInBackground && !NSApp.isActive && !userAsked { return true }
+        if NSApp.isHidden { NSApp.unhideWithoutActivation() }
         let all = NSApp.windows.filter(isMainWindow)
         var targets = all.filter { $0.isVisible || $0.isMiniaturized }
         // 窗口都被关掉了：重新显示一个，不新开第二个。
