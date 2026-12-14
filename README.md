@@ -76,6 +76,15 @@ swift test
 
 Tests use temporary simulated file bytes only.
 
+## Error reporting (MCP gateway error queue)
+
+Backup-engine failures that nobody is waiting on are reported to the local MCP gateway's shared error queue (`McpKit.reportError`, MCP-SPEC section 11) through `ErrorReport` in `Sources/PhonePhotoBackup/ErrorReport.swift`; errors that keep coming back are handed to Claude to fix:
+
+- a whole backup run fails (`BackupModel`, worker `.failure`): kind `备份文件夹` (folder backup) or `从手机备份` (phone backup)
+- a backup finishes but some files were not backed up (`report.errors`): same kinds, one report per distinct error message (up to 3 per run)
+
+Not reported: user stopped, phone disconnected / locked / not ready / file gone from phone, wrong or overlapping folders, source changed during backup, disk full. Incomplete reads from the phone are marked transient. Reports go only to `127.0.0.1` and carry the error text with file names and paths removed — no photos, names or paths.
+
 ## Privacy
 
-The backup runs locally and does not send photos anywhere. The only network request the app makes is the update check to `api.github.com` (and the download when you install an update); it sends no personal data. Do not commit photos, videos, backup outputs, credentials, or local manifests to this source repository. Keep a second copy of important backups on a separate drive or storage system.
+The backup runs locally and does not send photos anywhere. Apart from local `127.0.0.1` traffic to the MCP gateway (see above), the only network request the app makes is the update check to `api.github.com` (and the download when you install an update); it sends no personal data. Do not commit photos, videos, backup outputs, credentials, or local manifests to this source repository. Keep a second copy of important backups on a separate drive or storage system.

@@ -369,6 +369,8 @@ final class BackupModel {
             switch result {
             case .success(let report):
                 self.report = report
+                ErrorReport.noteFileErrors(deviceID == nil ? "备份文件夹" : "从手机备份", report.errors,
+                                           total: report.copied + report.unchanged + report.duplicates + report.errors.count)
                 if let pending = self.pendingDeletion, !report.cancelled, let destination = self.destinationURL {
                     self.pendingDeletion = nil
                     await self.performDeletion(pending.items, requireBackup: pending.requireBackup,
@@ -385,6 +387,7 @@ final class BackupModel {
                 self.pendingDeletion = nil
                 self.phase = .ready
                 self.alertMessage = error.localizedDescription
+                ErrorReport.note(deviceID == nil ? "备份文件夹" : "从手机备份", error)
             }
         }
     }

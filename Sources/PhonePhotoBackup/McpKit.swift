@@ -878,3 +878,58 @@ extension McpKit {
         }
     }
 }
+
+// MARK: - 统一错误队列（MCP-SPEC 11）
+//
+// 后台任务出的错（不是别人经网关调我时出的错，那种网关自己会记）报给网关的统一错误队列：
+//   McpKit.reportError(app: "aidata", kind: "钱包历史", error: "HTTP 422 …", context: "请求地址、日志行（不要带 Key）")
+// 网关按「App + kind + 错误」归成一条记次数；反复出现的交给 Claude（能力「修代码」）在本 App 的源码仓库
+// 另开 autofix/ 分支修，编译通过才提交，不动 master、不安装。仓库由这一行代码所在文件往上找 .git 自动得出。
+// kind 写「哪类事」，同类事的错才归得到一起：地址、编号、文件名不要放进 kind。不等结果，网关没开就算了。
+
+extension McpKit {
+    nonisolated(unsafe) private static var lastReport: [String: Date] = [:]
+    private static let reportLock = NSLock()
+
+    static func reportError(app: String? = nil, kind: String, error: String, transient: Bool? = nil,
+                            context: String? = nil, sample: String? = nil, file: String = #filePath) {
+        let me = app ?? (caller.isEmpty ? "" : caller)
+        guard !me.isEmpty, !kind.isEmpty, !error.isEmpty else { return }
+        // 同一条错 10 秒内只报一次
+        let key = me + "|" + kind + "|" + String(error.prefix(80))
+        reportLock.lock()
+        if let t = lastReport[key], Date().timeIntervalSince(t) < 10 { reportLock.unlock(); return }
+        lastReport[key] = Date()
+        if lastReport.count > 500 { lastReport.removeAll() }
+        reportLock.unlock()
+        var body: [String: Any] = ["app": me, "kind": kind, "error": String(error.prefix(2000))]
+        if let transient { body["transient"] = transient }
+        if let context { body["context"] = String(context.suffix(4000)) }
+        if let sample { body["sample"] = sample }
+        if let r = repoRoot(file) { body["repo"] = r }
+        var req = URLRequest(url: URL(string: "http://127.0.0.1:\(gatewayPort)/api/errors")!, timeoutInterval: 3)
+        req.httpMethod = "POST"
+        req.httpBody = try? JSONSerialization.data(withJSONObject: body)
+        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        gatewayAuthorize(&req)
+        URLSession.shared.dataTask(with: req) { _, _, _ in }.resume()
+    }
+
+    /// 编译时源文件所在的 git 仓库（装好的 App 也知道自己的源码在哪）
+    static func repoRoot(_ file: String) -> String? {
+        var dir = URL(fileURLWithPath: file).deletingLastPathComponent()
+        while dir.path.count > 1 {
+            if FileManager.default.fileExists(atPath: dir.path + "/.git") { return dir.path }
+            dir = dir.deletingLastPathComponent()
+        }
+        return nil
+    }
+
+    /// 看统一错误队列里我的错（网关没开返回 nil）
+    static func myErrors(app: String? = nil) -> [String: Any]? {
+        let me = app ?? caller
+        var c = URLComponents(string: "http://127.0.0.1:\(gatewayPort)/api/errors")!
+        c.queryItems = [.init(name: "app", value: me)]
+        return http(port: gatewayPort, "/api/errors?" + (c.percentEncodedQuery ?? ""), body: nil, timeout: 3)
+    }
+}
