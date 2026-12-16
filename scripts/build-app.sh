@@ -27,6 +27,7 @@ echo "▸ Signing (ad-hoc)…"
 # 用钥匙串里固定的开发证书签名：隐私权限按签名记，ad-hoc 每次重新编译 cdhash 都变、权限就丢；没有证书才退回 ad-hoc
 SIGN_ID="${SIGN_IDENTITY:-$(security find-identity -v -p codesigning 2>/dev/null | awk '/"Apple Development: /{print $2; exit}')}"
 xattr -cr "$APP"
+if [ -x "$HOME/.claude/snippets/app-identity.sh" ]; then "$HOME/.claude/snippets/app-identity.sh" "$APP"; fi   # 作者、后台进程名
 codesign --force --sign "${SIGN_ID:--}" --timestamp=none "$APP"
 codesign --verify --strict "$APP"
 

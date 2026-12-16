@@ -34,7 +34,7 @@
 	<key>NSHighResolutionCapable</key>
 	<true/>
 	<key>NSHumanReadableCopyright</key>
-	<string>Local-first photo backup. No cloud upload.</string>
+	<string>作者：Jason Hu · Local-first photo backup. No cloud upload.</string>
 	<key>NSPhotoLibraryUsageDescription</key>
 	<string>Imports your backed-up photos and videos into Photos, and checks which ones are already there so nothing is added twice. Items you choose to delete are moved to Recently Deleted.</string>
 </dict>
