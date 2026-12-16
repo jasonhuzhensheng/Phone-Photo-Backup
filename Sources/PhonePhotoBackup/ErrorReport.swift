@@ -1,7 +1,7 @@
 import BackupCore
 import Foundation
 
-/// 备份引擎自己出的错报给 MCP 网关的统一错误队列（MCP-SPEC 11），反复出现的网关会交给 Claude 修。
+/// 备份引擎自己出的错报给 AI网关的统一错误队列（MCP-SPEC 11），反复出现的网关会交给 Claude 修。
 /// 经 MCP 调用直接返回的错网关自己记，这里不报。用户停止、手机没连上 / 没解锁 / 拔掉、
 /// 选错文件夹、备份时源文件被改这些不是代码问题，不报。
 /// 只报错误描述，文件名、路径一律去掉，不带照片内容。
@@ -53,7 +53,7 @@ enum ErrorReport {
 
     private static func send(_ what: String, _ msg: String, transient: Bool, context: String?) {
         McpKit.reportError(app: "photobackup", kind: what, error: msg, transient: transient, context: """
-        手机照片备份（PhonePhotoBackup）备份引擎出错：\(what)。\(context ?? "")
+        AI照片备份（PhonePhotoBackup）备份引擎出错：\(what)。\(context ?? "")
         引擎在 Sources/BackupCore/（BackupEngine.swift 文件夹备份，StagedBackup.swift 手机直连备份），
         手机读取在 Sources/PhonePhotoBackup/DeviceBrowser.swift，调用处 BackupModel.swift。
         测试只能用临时模拟文件（见 AGENTS.md），不要读真实照片。

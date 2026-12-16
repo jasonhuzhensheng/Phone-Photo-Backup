@@ -106,7 +106,7 @@ struct ContentView: View {
                 .frame(width: 48)
             VStack(alignment: .leading, spacing: 3) {
                 HStack(alignment: .firstTextBaseline, spacing: 8) {
-                    Text("Phone Photo Backup").font(.title2.weight(.semibold))
+                    Text("AI照片备份").font(.title2.weight(.semibold))
                     Text("Version \(Updater.currentVersionText)")
                         .font(.callout.monospacedDigit())
                         .foregroundStyle(.secondary)

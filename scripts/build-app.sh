@@ -1,11 +1,11 @@
 #!/bin/zsh
-# Builds "build/Phone Photo Backup.app" with Swift Package Manager (needs Xcode).
+# Builds "build/AI照片备份.app" with Swift Package Manager (needs Xcode).
 # Usage: scripts/build-app.sh [--install]   (--install copies the app to /Applications)
 set -euo pipefail
 
 ROOT="${0:A:h:h}"
 cd "$ROOT"
-APP="build/Phone Photo Backup.app"
+APP="build/AI照片备份.app"
 
 echo "▸ Compiling (release)…"
 swift build -c release --product PhonePhotoBackup
@@ -32,9 +32,9 @@ codesign --force --sign "${SIGN_ID:--}" --timestamp=none "$APP"
 codesign --verify --strict "$APP"
 
 if [[ "${1:-}" == "--install" ]]; then
-  rm -rf "/Applications/Phone Photo Backup.app"
+  rm -rf "/Applications/AI照片备份.app"
   cp -R "$APP" /Applications/
-  echo "✔ Installed to /Applications/Phone Photo Backup.app"
+  echo "✔ Installed to /Applications/AI照片备份.app"
 else
   echo "✔ Built $ROOT/$APP"
 fi

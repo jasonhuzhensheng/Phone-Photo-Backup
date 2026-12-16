@@ -16,7 +16,7 @@ import Testing
     private func release(tag: String, digest: String?, body: String = "Notes") throws -> GitHubRelease {
         let digestField = digest.map { #","digest":"\#($0)""# } ?? ""
         let json = #"""
-        {"tag_name":"\#(tag)","name":"Phone Photo Backup \#(tag)","body":\#(String(data: try JSONEncoder().encode(body), encoding: .utf8)!),
+        {"tag_name":"\#(tag)","name":"AI照片备份 \#(tag)","body":\#(String(data: try JSONEncoder().encode(body), encoding: .utf8)!),
          "html_url":"https://github.com/o/r/releases/tag/\#(tag)",
          "assets":[{"name":"notes.txt","browser_download_url":"https://example.invalid/notes.txt","size":1},
                    {"name":"Phone-Photo-Backup-\#(tag.dropFirst()).zip","browser_download_url":"https://example.invalid/app.zip","size":1234\#(digestField)}]}
@@ -46,7 +46,7 @@ import Testing
 
     /// Builds a minimal signed app bundle (a copy of /usr/bin/true) and zips it like the release script.
     private func makeAppZip(in root: URL, id: String, version: String) throws -> URL {
-        let app = root.appendingPathComponent("build-\(UUID().uuidString)/Phone Photo Backup.app")
+        let app = root.appendingPathComponent("build-\(UUID().uuidString)/AI照片备份.app")
         let macOS = app.appendingPathComponent("Contents/MacOS")
         try FileManager.default.createDirectory(at: macOS, withIntermediateDirectories: true)
         try FileManager.default.copyItem(atPath: "/usr/bin/true", toPath: macOS.appendingPathComponent("PhonePhotoBackup").path)
@@ -70,7 +70,7 @@ import Testing
 
         let app = try AppUpdate.unpack(zip: zip, sha256: sha, into: root.appendingPathComponent("ok"),
                                        bundleIdentifier: id, version: version)
-        #expect(app.lastPathComponent == "Phone Photo Backup.app")
+        #expect(app.lastPathComponent == "AI照片备份.app")
 
         #expect(throws: AppUpdate.Failure.checksumMismatch) {
             try AppUpdate.unpack(zip: zip, sha256: String(repeating: "0", count: 64), into: root.appendingPathComponent("a"),
@@ -100,9 +100,9 @@ import Testing
     @Test func installScriptSwapsTheAppAndRelaunches() throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent("ppb-install-\(UUID().uuidString)")
         defer { try? FileManager.default.removeItem(at: root) }
-        let target = root.appendingPathComponent("Applications/Phone Photo Backup.app")
+        let target = root.appendingPathComponent("Applications/AI照片备份.app")
         let work = root.appendingPathComponent("work it's")
-        let newApp = work.appendingPathComponent("unpacked/Phone Photo Backup.app")
+        let newApp = work.appendingPathComponent("unpacked/AI照片备份.app")
         for (app, marker) in [(target, "old"), (newApp, "new")] {
             try FileManager.default.createDirectory(at: app, withIntermediateDirectories: true)
             try Data(marker.utf8).write(to: app.appendingPathComponent("marker"))

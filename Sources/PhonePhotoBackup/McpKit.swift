@@ -1,6 +1,6 @@
 // McpKit.swift — 给 Jason 的 App 加 MCP 的通用代码（自包含，只依赖 Foundation / ImageIO）。
 // 规范见同目录 MCP-SPEC.md。样板实现：AI作图（~/Documents/AI project/AI作图moss）。
-// 调别的 App：文件末尾 McpKit.callApp / callCLI（先走 MCP网关，不通再直连并补报，规范第 9 节）；队列窗口见 McpQueue.swift。
+// 调别的 App：文件末尾 McpKit.callApp / callCLI（先走 AI网关，不通再直连并补报，规范第 9 节）；队列窗口见 McpQueue.swift。
 //
 // 用法（main 或 App.init 的最前面）：
 //   if CommandLine.arguments.contains("--mcp") {
@@ -447,7 +447,7 @@ enum McpKit {
     }
 }
 
-// MARK: - 调用别的 App：先走 MCP 网关，网关不通再直连（规范第 9 节）
+// MARK: - 调用别的 App：先走 AI网关，网关不通再直连（规范第 9 节）
 //
 //   McpKit.caller = "aizuotu"                     // 启动时设一次：自己的 MCP 名（不设就用 serve/handleCommandLine 的 name）
 //   let r = McpKit.callApp("aidizuo", "find_models", ["query": "qwen"])          // MCP

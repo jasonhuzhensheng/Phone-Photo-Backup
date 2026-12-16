@@ -11,7 +11,7 @@ enum PhotoLibraryImporter {
         case notAuthorized
 
         var errorDescription: String? {
-            String(localized: "Phone Photo Backup is not allowed to use Photos. Allow it in System Settings > Privacy & Security > Photos, then try again.")
+            String(localized: "AI照片备份 is not allowed to use Photos. Allow it in System Settings > Privacy & Security > Photos, then try again.")
         }
     }
 

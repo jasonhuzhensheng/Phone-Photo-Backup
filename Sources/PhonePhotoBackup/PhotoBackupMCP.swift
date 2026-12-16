@@ -28,9 +28,9 @@ enum PhotoBackupMCP {
         let version = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "dev"
         McpKit.uses = uses
         McpKit.handleCommandLine(
-            name: name, title: "手机照片备份", version: version,
+            name: name, title: "AI照片备份", version: version,
             instructions: """
-            本机「手机照片备份」App：把 iPhone 照片视频（USB 直连或导出的文件夹）备份到本地位置。\
+            本机「AI照片备份」App：把 iPhone 照片视频（USB 直连或导出的文件夹）备份到本地位置。\
             先调 get_backup_status 看备份位置、已有备份和空间；find_backed_up_photos 按日期或文件名查已备份的照片视频\
             （返回路径和缩略图）；start_backup 发起一次备份，先预览，带 confirm: true 才真正开始。不上传任何内容。
             """,
@@ -189,7 +189,7 @@ enum PhotoBackupMCP {
         if let s = args.string("source") { body["source"] = s }
         if let p = args.string("source_path"), !p.isEmpty { body["source_path"] = (p as NSString).expandingTildeInPath }
         guard let reply = request("/backup", body: body, timeout: 240) else {
-            return .fail("连不上「手机照片备份」App（端口 \(port)）。请确认 App 已安装并能打开。")
+            return .fail("连不上「AI照片备份」App（端口 \(port)）。请确认 App 已安装并能打开。")
         }
         if let error = reply["error"] as? String { return .fail(error) }
         return .json(reply)
@@ -469,7 +469,7 @@ extension PhotoBackupMCP {
     @MainActor static func connectToClaude() {
         let alert = NSAlert()
         do {
-            McpKit.installGateway(name: name, title: "手机照片备份", version: Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "")
+            McpKit.installGateway(name: name, title: "AI照片备份", version: Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "")
             try McpKit.installCLI(name: name)
             alert.messageText = String(localized: "Connected to Claude")
             alert.informativeText = String(localized: "Claude Code and the Claude desktop app can now check backups, find backed-up photos and start a backup (after a preview you confirm). Restart Claude to load it. The same tools are available in Terminal as the photobackup command.")

@@ -261,7 +261,7 @@ struct UpdateSheet: View {
     private var title: LocalizedStringKey {
         switch updater.state {
         case .idle, .checking: "Checking for updates…"
-        case .upToDate: "Phone Photo Backup is up to date"
+        case .upToDate: "AI照片备份 is up to date"
         case .available(let offer): "Version \(offer.version.description) is available"
         case .downloading(let offer, _): "Downloading version \(offer.version.description)…"
         case .installing(let offer): "Installing version \(offer.version.description)…"

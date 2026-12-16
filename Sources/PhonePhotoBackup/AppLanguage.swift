@@ -44,7 +44,7 @@ struct LanguageMenu: View {
 
     private func askToRestart() {
         let alert = NSAlert()
-        alert.messageText = String(localized: "The new language is used after Phone Photo Backup restarts.")
+        alert.messageText = String(localized: "The new language is used after AI照片备份 restarts.")
         let canRestart = Bundle.main.bundleURL.pathExtension == "app"
         if model.isBusy || !canRestart {
             alert.informativeText = model.isBusy

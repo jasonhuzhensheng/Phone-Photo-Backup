@@ -5,7 +5,7 @@
 	<key>CFBundleDevelopmentRegion</key>
 	<string>en</string>
 	<key>CFBundleDisplayName</key>
-	<string>Phone Photo Backup</string>
+	<string>AI照片备份</string>
 	<key>CFBundleExecutable</key>
 	<string>PhonePhotoBackup</string>
 	<key>CFBundleIconFile</key>
@@ -20,11 +20,11 @@
 		<string>zh-Hans</string>
 	</array>
 	<key>CFBundleName</key>
-	<string>Phone Photo Backup</string>
+	<string>AI照片备份</string>
 	<key>CFBundlePackageType</key>
 	<string>APPL</string>
 	<key>CFBundleShortVersionString</key>
-	<string>2.10.0</string>
+	<string>2.10.1</string>
 	<key>CFBundleVersion</key>
 	<string>14</string>
 	<key>LSApplicationCategoryType</key>

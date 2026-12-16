@@ -25,14 +25,14 @@ fi
 
 scripts/build-app.sh
 rm -f "$ZIP"
-ditto -c -k --keepParent "build/Phone Photo Backup.app" "$ZIP"
+ditto -c -k --keepParent "build/AI照片备份.app" "$ZIP"
 SHA="$(shasum -a 256 "$ZIP" | cut -d' ' -f1)"
 
 NOTES="$(mktemp)"
 trap 'rm -f "$NOTES"' EXIT
-if [[ -n "${1:-}" ]]; then cat "$1" > "$NOTES"; else echo "Phone Photo Backup $VERSION" > "$NOTES"; fi
+if [[ -n "${1:-}" ]]; then cat "$1" > "$NOTES"; else echo "AI照片备份 $VERSION" > "$NOTES"; fi
 printf '\n\nSHA-256: %s\n' "$SHA" >> "$NOTES"
 
 gh release create "$TAG" "$ZIP" --target "$(git rev-parse HEAD)" \
-  --title "Phone Photo Backup $VERSION" --notes-file "$NOTES"
+  --title "AI照片备份 $VERSION" --notes-file "$NOTES"
 echo "✔ Published $TAG ($SHA)"

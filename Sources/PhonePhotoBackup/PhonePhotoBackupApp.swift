@@ -16,7 +16,7 @@ struct PhonePhotoBackupApp: App {
     @State private var updater = Updater()
 
     var body: some Scene {
-        Window("Phone Photo Backup", id: "main") {
+        Window("AI照片备份", id: "main") {
             ContentView()
                 .environment(model)
                 .environment(updater)

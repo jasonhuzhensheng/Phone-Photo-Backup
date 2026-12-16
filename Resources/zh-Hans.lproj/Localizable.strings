@@ -36,7 +36,7 @@
 "Choose" = "选择";
 
 /* Main window */
-"Phone Photo Backup" = "手机照片备份";
+"AI照片备份" = "AI照片备份";
 "Copies every file and verifies it with SHA-256. Originals are never changed or deleted; re-running skips unchanged files." = "逐个复制所有文件并用 SHA-256 校验。绝不修改或删除原文件；再次运行会跳过未变化的文件。";
 "Backup location" = "备份位置";
 "A separate folder or external drive" = "另一个文件夹或外置硬盘";
@@ -78,7 +78,7 @@
 "Show Backup Folder in Finder" = "在访达中显示备份文件夹";
 
 /* Importing into Photos */
-"Phone Photo Backup is not allowed to use Photos. Allow it in System Settings > Privacy & Security > Photos, then try again." = "“手机照片备份”没有使用“照片”的权限。请在“系统设置 > 隐私与安全性 > 照片”中允许后再试。";
+"AI照片备份 is not allowed to use Photos. Allow it in System Settings > Privacy & Security > Photos, then try again." = "“AI照片备份”没有使用“照片”的权限。请在“系统设置 > 隐私与安全性 > 照片”中允许后再试。";
 "Imported from Old Phones" = "从旧手机导入";
 "There are no backups in the backup location yet." = "备份位置里还没有备份。";
 "The import record could not be saved: %@" = "无法保存导入记录：%@";
@@ -225,7 +225,7 @@
 "Update to %@" = "更新到 %@";
 "Current version: %@ (%@)" = "当前版本：%1$@（%2$@）";
 "Checking for updates…" = "正在检查更新…";
-"Phone Photo Backup is up to date" = "手机照片备份已是最新版本";
+"AI照片备份 is up to date" = "AI照片备份已是最新版本";
 "Version %@ is available" = "有新版本 %@";
 "Downloading version %@…" = "正在下载版本 %@…";
 "Installing version %@…" = "正在安装版本 %@…";
@@ -268,7 +268,7 @@
 /* Interface language */
 "Language" = "语言";
 "Follow System" = "跟随系统";
-"The new language is used after Phone Photo Backup restarts." = "重新打开“手机照片备份”后使用新的语言。";
+"The new language is used after AI照片备份 restarts." = "重新打开“AI照片备份”后使用新的语言。";
 "Work in progress is not interrupted. The language changes the next time you open the app." = "不会打断正在进行的操作，下次打开应用时切换语言。";
 "The language changes the next time you open the app." = "下次打开应用时切换语言。";
 "Restart Now" = "立即重新打开";
