@@ -64,6 +64,7 @@ final class ReviewSession {
             } catch is CancellationError {
             } catch {
                 stage = .failed(error.localizedDescription)
+                ErrorReport.note("手机查重", error)
             }
         }
     }

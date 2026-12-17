@@ -11,7 +11,8 @@ enum ErrorReport {
         if error is CancellationError { return }
         if (error as? URLError)?.code == .cancelled { return }
         if error is DeviceBrowser.DeviceError { return }
-        var transient = false
+        if error is PhotoLibraryImporter.ImportError { return }   // 没给「照片」权限
+        var transient = error is URLError
         if let b = error as? BackupError {
             switch b.kind {
             case .sourceMissing, .sourceNotFolder, .overlap, .sourceChanged: return
@@ -39,7 +40,7 @@ enum ErrorReport {
         }
         for (msg, n) in groups.sorted(by: { $0.value > $1.value }).prefix(3) {
             send(what, msg, transient: msg == transientText,
-                 context: "这次备份 \(total) 个文件里有 \(errors.count) 个没备上，其中这种错误 \(n) 个。")
+                 context: "这次 \(total) 个文件里有 \(errors.count) 个没成功，其中这种错误 \(n) 个。")
         }
     }
 
@@ -52,10 +53,12 @@ enum ErrorReport {
     }
 
     private static func send(_ what: String, _ msg: String, transient: Bool, context: String?) {
+        NSLog("AI照片备份 %@ 出错：%@ %@", what, msg, context ?? "")
         McpKit.reportError(app: "photobackup", kind: what, error: msg, transient: transient, context: """
-        AI照片备份（PhonePhotoBackup）备份引擎出错：\(what)。\(context ?? "")
-        引擎在 Sources/BackupCore/（BackupEngine.swift 文件夹备份，StagedBackup.swift 手机直连备份），
-        手机读取在 Sources/PhonePhotoBackup/DeviceBrowser.swift，调用处 BackupModel.swift。
+        AI照片备份（PhonePhotoBackup）后台任务出错：\(what)。\(context ?? "")
+        引擎在 Sources/BackupCore/（BackupEngine.swift 文件夹备份，StagedBackup.swift 手机直连备份，PhotosImport.swift / DirectImport.swift 导入照片图库，
+        PhoneReview.swift 手机查重，BackupVideos.swift 备份里的视频，AppUpdate.swift 更新），
+        手机读取在 Sources/PhonePhotoBackup/DeviceBrowser.swift，调用处 BackupModel.swift、Updater.swift、ReviewView.swift、BackupVideosView.swift。
         测试只能用临时模拟文件（见 AGENTS.md），不要读真实照片。
         """)
     }

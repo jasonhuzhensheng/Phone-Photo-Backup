@@ -286,6 +286,7 @@ final class BackupModel {
             case .failure(let error):
                 self.phase = .idle
                 if !(error is CancellationError) { self.alertMessage = error.localizedDescription }
+                ErrorReport.note("扫描要备份的文件", error)
             }
         }
     }
@@ -470,6 +471,7 @@ final class BackupModel {
             }
         } catch {
             result.error = error.localizedDescription
+            ErrorReport.note("在照片图库里删除", error)
         }
         return result
     }
@@ -675,12 +677,14 @@ final class BackupModel {
                 result.errors.append(String(localized: "The import record could not be saved: \(error.localizedDescription)"))
             }
             importReport = result
+            ErrorReport.noteFileErrors("从手机导入照片图库", result.errors, total: result.imported + result.alreadyInPhotos + result.errors.count)
             phase = .finished
             announceFinished()
         } catch {
             importReport = result
             phase = .idle
             if !(error is CancellationError) { alertMessage = error.localizedDescription }
+            ErrorReport.note("从手机导入照片图库", error)
         }
     }
 
@@ -759,12 +763,14 @@ final class BackupModel {
                 result.errors.append(String(localized: "The import record could not be saved: \(error.localizedDescription)"))
             }
             importReport = result
+            ErrorReport.noteFileErrors("把备份导入照片图库", result.errors, total: result.imported + result.alreadyInPhotos + result.errors.count)
             phase = .finished
             announceFinished()
         } catch {
             importReport = result
             phase = report == nil ? .idle : .finished
             alertMessage = error.localizedDescription
+            ErrorReport.note("把备份导入照片图库", error)
         }
     }
 

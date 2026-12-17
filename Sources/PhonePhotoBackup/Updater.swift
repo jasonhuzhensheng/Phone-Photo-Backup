@@ -102,6 +102,7 @@ final class Updater {
             } catch {
                 state = .failed(String(localized: "Could not check for updates: \(error.localizedDescription)"), offer: nil)
                 if !userInitiated { showingWindow = false }
+                ErrorReport.note("检查更新", error, context: "Updater.check → fetchOffer 读 GitHub 发布信息失败（自动检查失败时窗口不弹，没人知道）。")
             }
         }
     }
@@ -174,6 +175,7 @@ final class Updater {
             } catch {
                 try? FileManager.default.removeItem(at: work)
                 state = .failed(error.localizedDescription, offer: offer)
+                ErrorReport.note("安装更新", error, context: "Updater.install：下载、校验、解压或换 App 失败（AppUpdate.swift）。")
             }
         }
     }

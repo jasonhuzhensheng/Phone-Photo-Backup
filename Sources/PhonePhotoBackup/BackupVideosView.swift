@@ -71,6 +71,7 @@ final class BackupVideoBrowser {
             case .failure(let error):
                 videos = []
                 stage = .failed(error.localizedDescription)
+                ErrorReport.note("扫描备份里的视频", error)
             }
         }
     }
@@ -120,6 +121,7 @@ final class BackupVideoBrowser {
                 errors.append("\(video.relativePath): \(error.localizedDescription)")
             }
         }
+        ErrorReport.noteFileErrors("把备份视频移到废纸篓", errors, total: gone.count + errors.count)
         marked.subtract(gone)
         videos.removeAll { gone.contains($0.id) }
         trashResult = (gone.count, bytes, errors)
