@@ -915,8 +915,18 @@ extension McpKit {
         URLSession.shared.dataTask(with: req) { _, _, _ in }.resume()
     }
 
-    /// 编译时源文件所在的 git 仓库（装好的 App 也知道自己的源码在哪）
+    /// 编译时源文件所在的 git 仓库（装好的 App 也知道自己的源码在哪）。
+    /// 文稿、桌面、下载、iCloud、外接盘受系统保护，App 去看一眼就弹授权框（Jason 2026-12-20 定：只用自己的文件夹），
+    /// 所以那些地方只按路径推算、不碰磁盘：~/Documents/AI project/<项目> 就是仓库；其余返回 nil，由网关按 App 名对仓库。
     static func repoRoot(_ file: String) -> String? {
+        let home = NSHomeDirectory()
+        let ws = home + "/Documents/AI project/"
+        if file.hasPrefix(ws) {
+            let first = file.dropFirst(ws.count).split(separator: "/").first.map(String.init) ?? ""
+            return first.isEmpty ? nil : ws + first
+        }
+        let guarded = ["/Documents/", "/Desktop/", "/Downloads/", "/Library/Mobile Documents/", "/Library/CloudStorage/"].map { home + $0 }
+        if file.hasPrefix("/Volumes/") || guarded.contains(where: { file.hasPrefix($0) }) { return nil }
         var dir = URL(fileURLWithPath: file).deletingLastPathComponent()
         while dir.path.count > 1 {
             if FileManager.default.fileExists(atPath: dir.path + "/.git") { return dir.path }
