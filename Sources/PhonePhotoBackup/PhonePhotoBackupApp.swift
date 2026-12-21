@@ -20,7 +20,11 @@ struct PhonePhotoBackupApp: App {
             ContentView()
                 .environment(model)
                 .environment(updater)
-                .onAppear { LocalAPI.shared.start(model) }
+                .onAppear {
+                    LocalAPI.shared.start(model)
+                    // ⌘Q or closing the window during a scan / backup / import / delete: hide and finish first, then quit (T-174)
+                    QuitKeepsWork.activeCount = { [model] in model.isBusy ? 1 : 0 }
+                }
         }
         .windowResizability(.contentMinSize)
         .commands {
@@ -96,4 +100,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
+
+    /// Work still running (backup, scan, Photos import, delete): close the windows and hide, quit once it's done.
+    /// ⌥⌘Q, logout and scripted quits (AppleEvent, e.g. the installer) still quit right away. Shared code: QuitKeepsWork.swift.
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply { QuitKeepsWork.reply(sender) }
 }
