@@ -99,7 +99,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         ReopenHere.handleReopen()
     }
 
-    func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
+    func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { !ReopenHere.isMoving }
 
     /// Work still running (backup, scan, Photos import, delete): close the windows and hide, quit once it's done.
     /// ⌥⌘Q, logout and scripted quits (AppleEvent, e.g. the installer) still quit right away. Shared code: QuitKeepsWork.swift.
