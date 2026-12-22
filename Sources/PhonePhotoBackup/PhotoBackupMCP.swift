@@ -12,14 +12,17 @@ import Network
 
 enum PhotoBackupMCP {
     static let name = "photobackup"
-    static let port: UInt16 = 47823
+    /// The test build (app-test.sh, sandboxed) gets its own port and settings, apart from the real app.
+    static let environment = ProcessInfo.processInfo.environment
+    static let port = environment["AIAPP_TEST_PORT"].flatMap { UInt16($0) } ?? 47823
     static let bundleID = "io.github.jasonhuzhensheng.PhonePhotoBackup"
     /// Passed when the MCP launches the app, so the app does not jump in front of the user.
     static let launchedFlag = "--launched-by-mcp"
 
     /// The app's settings, also when run outside the bundle (`swift run`).
     static var defaults: UserDefaults {
-        Bundle.main.bundleIdentifier == bundleID ? .standard : UserDefaults(suiteName: bundleID) ?? .standard
+        if environment["AIAPP_TEST"] != nil { return .standard }
+        return Bundle.main.bundleIdentifier == bundleID ? .standard : UserDefaults(suiteName: bundleID) ?? .standard
     }
 
     /// `--mcp`: MCP over stdio; `--tool`/`--tools`: command line (scripts, scheduled backups), then exit.
