@@ -32,8 +32,14 @@ codesign --force --sign "${SIGN_ID:--}" --timestamp=none "$APP"
 codesign --verify --strict "$APP"
 
 if [[ "${1:-}" == "--install" ]]; then
-  rm -rf "/Applications/AI照片备份.app"
-  cp -R "$APP" /Applications/
+  DEST="/Applications/AI照片备份.app"; BAK="$HOME/Applications/AI照片备份.app.bak-$(date +%F)"
+  if [ -d "$DEST" ]; then   # keep one old copy to roll back to
+    mkdir -p "$HOME/Applications"
+    if [ -d "$BAK" ]; then trash "$DEST"; else mv "$DEST" "$BAK"; fi
+  fi
+  ditto "$APP" "$DEST"
+  # Register again, otherwise `open -b <bundle id>` (how the MCP starts the app in the background) may not find it.
+  /System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister -f "$DEST"
   echo "✔ Installed to /Applications/AI照片备份.app"
 else
   echo "✔ Built $ROOT/$APP"
