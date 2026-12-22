@@ -1,0 +1,30 @@
+# 测试说明
+
+> 规则见 `~/.claude/snippets/APP-RULES.md`「测试版和正式版分开」。测试版和正式版只同步代码，不同步内容。
+
+| | 测试 | 正式 |
+|---|---|---|
+| 程序 | `app-test.sh make photobackup` 打的「AI照片备份测试」 | 「AI照片备份」 |
+| 数据目录 | `~/Library/Application Support/AIAppTest/photobackup/home` | `用户在 App 里选的备份位置；设置在偏好域 `io.github.jasonhuzhensheng.PhonePhotoBackup`` |
+| 端口 / 账号 | 不登账号；不要连正式版端口 47823 | 正式的端口和账号 |
+| 内容 | `test-data/make.py` 单独生成的假数据，`app-test.sh data photobackup` 放进测试版 | 真实数据，测试不读不写 |
+| 窗口 | 只在 UGREEN 虚拟屏 | 主屏 |
+
+## 样例数据
+
+- 重新生成：`app-test.sh clean photobackup`，再 `app-test.sh data photobackup`（脚本在 `~/.claude/snippets/`；固定随机种子，可重复运行）
+- 测试家目录里的 `测试备份位置/`：三个备份文件夹（150 个、30 个超长名字、空的），清单 `.phone-photo-backup.json`（schema 1）加小张纯色 PNG；少数文件缺失、视频是打不开的假文件；另有一个清单损坏的文件夹
+- `测试来源文件夹/` 40 张新图片，用来走一遍扫描和备份
+- 备份位置、来源文件夹等设置写进测试版偏好域 `….PhonePhotoBackup.test`
+
+## 验收办法
+
+1. `app-test.sh data photobackup`
+2. `app-test.sh cli photobackup --mcp`：调 `find_backed_up_photos`，**一定带 `backup_location`**（指向测试家目录的 `测试备份位置`），能查到 TEST_xxxx
+3. 看界面时在 UGREEN 上开测试版（不要插手机）：扫描测试来源文件夹并备份到测试备份位置
+
+## 测试版里测不到的
+
+- **测试版里不要调不带 `backup_location` 的 `get_backup_status` / `find_backed_up_photos` / `start_backup`**：`PhotoBackupMCP.defaults` 在 bundle id 不是正式值时会读正式版的偏好域，`start_backup` 还会连正式版端口 47823（沙箱挡住）。要改源码才能隔离
+- 手机直连（插着的真手机测试版也会看到，测试时不要插）
+- 导入系统「照片」（不要在测试版里点，照片图库是真的）
