@@ -175,7 +175,7 @@
 "Move to Trash" = "移到废纸篓";
 "Wait until the backup or import has finished" = "请等备份或导入完成";
 "Move the marked videos to the Trash" = "把标记的视频移到废纸篓";
-"Move the marked videos to the Trash?" = "把标记的视频移到废纸篓？";
+"Move these videos to the Trash?" = "把这些视频移到废纸篓？";
 "%@ videos (%@) will be moved to the Trash. You can put them back until you empty the Trash. A video that is still on a phone is copied again by that phone's next backup; videos already imported into Photos stay there." = "%1$@ 个视频（%2$@）将移到废纸篓。清倒废纸篓之前都可以放回原处。仍在手机上的视频，下次备份这部手机时会再复制一份；已导入“照片”的视频仍会留在“照片”里。";
 "Will be moved to the Trash" = "将移到废纸篓";
 "Live Photo" = "实况照片";
@@ -272,3 +272,7 @@
 "Work in progress is not interrupted. The language changes the next time you open the app." = "不会打断正在进行的操作，下次打开应用时切换语言。";
 "The language changes the next time you open the app." = "下次打开应用时切换语言。";
 "Restart Now" = "立即重新打开";
+"Search videos" = "搜索视频";
+"Mark" = "勾选";
+"Unmark" = "取消勾选";
+"Show Full Size" = "查看大图";

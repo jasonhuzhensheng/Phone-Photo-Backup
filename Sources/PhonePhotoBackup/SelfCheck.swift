@@ -1,12 +1,20 @@
 import AppKit
+import SwiftUI
 
-/// Developer aid: when `PPB_SNAPSHOT_DIR` is set, the app drives scan → backup on its saved
+/// Developer aid: when `PPB_SNAPSHOT_DIR` is set (or passed as `-PPB_SNAPSHOT_DIR <folder>`), the app drives scan → backup on its saved
 /// folders, writes PNG snapshots of its own window into that directory, then quits.
 /// Needs no Screen Recording permission because it renders its own views.
 @MainActor
 enum SelfCheck {
+    nonisolated static let directory: String? = {
+        if let value = ProcessInfo.processInfo.environment["PPB_SNAPSHOT_DIR"] { return value }
+        let arguments = CommandLine.arguments
+        guard let i = arguments.firstIndex(of: "-PPB_SNAPSHOT_DIR"), i + 1 < arguments.count else { return nil }
+        return arguments[i + 1]
+    }()
+
     static func runIfRequested(model: BackupModel, openVideos: @escaping @MainActor () -> Void) {
-        guard let directory = ProcessInfo.processInfo.environment["PPB_SNAPSHOT_DIR"] else { return }
+        guard let directory else { return }
         let output = URL(fileURLWithPath: directory)
         Task { @MainActor in
             try? await Task.sleep(for: .seconds(1))
@@ -20,6 +28,14 @@ enum SelfCheck {
             openVideos()
             try? await Task.sleep(for: .seconds(4))
             snapshot(output.appendingPathComponent("4-videos.png"), windowID: BackupVideosView.windowID)
+            let review = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 860, height: 1100), styleMask: [.titled],
+                                  backing: .buffered, defer: false)
+            review.isReleasedWhenClosed = false
+            review.identifier = NSUserInterfaceItemIdentifier("review-sample")
+            review.contentView = NSHostingView(rootView: ReviewSheet(review: .sample()).environment(model))
+            review.orderFront(nil)
+            try? await Task.sleep(for: .seconds(2))
+            snapshot(output.appendingPathComponent("5-review.png"), windowID: "review-sample")
             NSApp.terminate(nil)
         }
     }

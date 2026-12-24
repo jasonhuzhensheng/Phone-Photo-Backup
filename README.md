@@ -42,7 +42,7 @@ Backups from a phone go into `<phone name>_backup` in the backup location.
 
 ## Requirements
 
-macOS 14 Sonoma or later. Building needs only the Xcode Command Line Tools (`xcode-select --install`); full Xcode is optional.
+macOS 14.4 Sonoma or later. Building needs only the Xcode Command Line Tools (`xcode-select --install`); full Xcode is optional.
 
 ## Build and run
 

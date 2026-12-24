@@ -41,6 +41,25 @@ final class ReviewSession {
         self.purpose = purpose
     }
 
+    /// Made-up items for the snapshot check; nothing here comes from a phone.
+    static func sample() -> ReviewSession {
+        let review = ReviewSession(deviceID: "sample", purpose: .backup)
+        func item(_ name: String, _ megabytes: Int64) -> PhoneItem {
+            PhoneItem(relativePath: "DCIM/" + name, size: megabytes * 1_000_000, date: Date(timeIntervalSince1970: 1_700_000_000))
+        }
+        let shared = item("sample-1.mov", 420)
+        review.largeVideos = [shared, item("sample-2.mov", 180), item("sample-3.mp4", 75)]
+        review.duplicates = [
+            DuplicateGroup(sha256: "a", files: [shared, item("sample-1 copy.mov", 420)]),
+            DuplicateGroup(sha256: "b", files: [item("sample-4.heic", 3), item("sample-4 copy.heic", 3)]),
+        ]
+        let listed = review.largeVideos + review.duplicates.flatMap(\.files)
+        review.items = Dictionary(listed.map { ($0.relativePath, $0) }, uniquingKeysWith: { a, _ in a })
+        review.selected = Set(review.duplicateExtras.map(\.relativePath) + ["DCIM/sample-4.heic"])
+        review.stage = .ready
+        return review
+    }
+
     var selectedItems: [PhoneItem] { selected.compactMap { items[$0] }.sorted { $0.relativePath < $1.relativePath } }
     var selectedBytes: Int64 { selectedItems.reduce(0) { $0 + $1.size } }
 
@@ -130,6 +149,8 @@ struct ReviewSheet: View {
     @Bindable var review: ReviewSession
     @State private var confirmingDelete = false
     @State private var previewing: PreviewTarget?
+    /// Highlighted lines; what gets deleted is `review.selected`, shown by the check boxes.
+    @State private var highlighted: Set<String> = []
     @State private var confirmingDeleteFirst = false
     @State private var confirmingDeleteThenImport = false
     /// How many of the selected items already have a backup copy (shown when deleting first).
@@ -153,59 +174,21 @@ struct ReviewSheet: View {
                 }
             }
 
-            List {
-                Section {
-                    if review.largeVideos.isEmpty {
-                        Text("No videos larger than 50 MB.").foregroundStyle(.secondary)
-                    }
-                    ForEach(review.largeVideos) { item in
-                        ItemRow(item: item, review: review, note: nil, preview: preview)
-                    }
-                } header: {
-                    SectionHeader(title: "Largest videos") {
-                        Button("Select All") { review.select(review.largeVideos, true) }
-                        Button("Select None") { review.select(review.largeVideos, false) }
-                    }
-                    .disabled(review.largeVideos.isEmpty)
-                }
-
-                Section {
-                    switch review.stage {
-                    case .hashing(let done, let total):
-                        HStack(spacing: 10) {
-                            ProgressView().controlSize(.small)
-                            Text("Looking for duplicates… \(done.formatted()) of \(total.formatted())")
-                                .foregroundStyle(.secondary)
-                        }
-                    case .failed(let message):
-                        Text(verbatim: message).foregroundStyle(.red)
-                    case .ready:
-                        if review.duplicates.isEmpty {
-                            Text("No duplicates found.").foregroundStyle(.secondary)
-                        }
-                    }
-                    ForEach(review.duplicates) { group in
-                        VStack(alignment: .leading, spacing: 2) {
-                            ForEach(Array(group.files.enumerated()), id: \.element.id) { index, item in
-                                ItemRow(item: item, review: review, note: index == 0 ? "Oldest copy" : nil, preview: preview)
-                            }
-                            if review.isWholeGroupSelected(group) {
-                                Label("Every copy in this group is selected.", systemImage: "exclamationmark.triangle")
-                                    .font(.caption).foregroundStyle(.orange)
-                            }
-                        }
-                        .padding(.vertical, 4)
-                    }
-                } header: {
-                    SectionHeader(title: "Exact duplicates") {
-                        Button("Select Extra Copies") { review.select(review.duplicateExtras, true) }
-                            .help("Select every copy except the oldest one in each group")
-                        Button("Select None") { review.select(review.duplicates.flatMap(\.files), false) }
-                    }
-                    .disabled(review.duplicates.isEmpty)
-                }
+            AIRows(id: "review", sections: sections, selection: .multi($highlighted)) { row in
+                ItemRow(row: row, review: review, preview: preview)
             }
-            .listStyle(.inset)
+            .typeSelect { $0.item.filename }
+            .rowMenu { rows in
+                let items = rows.map(\.item)
+                Button(items.first?.isVideo == false ? "Show Full Size" : "Play") { preview(items) }
+                Divider()
+                Button("Mark") { review.select(items, true) }
+                    .disabled(items.allSatisfy { review.selected.contains($0.relativePath) })
+                Button("Unmark") { review.select(items, false) }
+                    .disabled(!items.contains { review.selected.contains($0.relativePath) })
+            }
+            .onOpen { preview($0.map(\.item)) }
+            .onSpace { preview($0.map(\.item)) }
             .frame(minHeight: 320)
 
             if review.isDeleting {
@@ -295,37 +278,95 @@ struct ReviewSheet: View {
         }
     }
 
+    private var sections: [AIListSection<ReviewRow>] {
+        [
+            AIListSection(String(localized: "Largest videos"), id: "large",
+                          rows: review.largeVideos.map { ReviewRow(id: "large/" + $0.id, item: $0) })
+                .accessory {
+                    HStack(spacing: 12) {
+                        Button("Select All") { review.select(review.largeVideos, true) }
+                        Button("Select None") { review.select(review.largeVideos, false) }
+                    }
+                    .disabled(review.largeVideos.isEmpty)
+                }
+                .note {
+                    if review.largeVideos.isEmpty {
+                        Text("No videos larger than 50 MB.").foregroundStyle(.secondary)
+                    }
+                },
+            AIListSection(String(localized: "Exact duplicates"), id: "duplicates",
+                          rows: review.duplicates.flatMap { group in
+                              group.files.map { ReviewRow(id: "duplicate/" + $0.id, item: $0, group: group) }
+                          })
+                .accessory {
+                    HStack(spacing: 12) {
+                        Button("Select Extra Copies") { review.select(review.duplicateExtras, true) }
+                            .help("Select every copy except the oldest one in each group")
+                        Button("Select None") { review.select(review.duplicates.flatMap(\.files), false) }
+                    }
+                    .disabled(review.duplicates.isEmpty)
+                }
+                .note { duplicateStatus },
+        ]
+    }
+
+    @ViewBuilder private var duplicateStatus: some View {
+        switch review.stage {
+        case .hashing(let done, let total):
+            HStack(spacing: 10) {
+                ProgressView().controlSize(.small)
+                Text("Looking for duplicates… \(done.formatted()) of \(total.formatted())")
+                    .foregroundStyle(.secondary)
+            }
+        case .failed(let message):
+            Text(verbatim: message).foregroundStyle(.red)
+        case .ready:
+            if review.duplicates.isEmpty {
+                Text("No duplicates found.").foregroundStyle(.secondary)
+            }
+        }
+    }
+
     private var isImport: Bool { review.purpose == .directImport }
 
-    private func preview(_ item: PhoneItem) {
-        previewing = PreviewTarget(id: item.relativePath)
+    private func preview(_ items: [PhoneItem]) {
+        if let first = items.first { previewing = PreviewTarget(id: first.relativePath) }
     }
 }
 
-/// A list section title with small selection buttons on the right.
-private struct SectionHeader<Buttons: View>: View {
-    let title: LocalizedStringKey
-    @ViewBuilder let buttons: Buttons
+/// One line of the review list. The same item can be a large video and a duplicate, so the
+/// section is part of the id.
+private struct ReviewRow: Identifiable {
+    let id: String
+    let item: PhoneItem
+    /// The duplicate group this line belongs to; nil among the largest videos.
+    var group: DuplicateGroup?
 
-    var body: some View {
-        HStack {
-            Text(title)
-            Spacer()
-            HStack(spacing: 12) { buttons }
-                .buttonStyle(.link)
-                .font(.caption)
-        }
-    }
+    var isOldestCopy: Bool { group?.keep == item }
+    var isLastInGroup: Bool { group?.files.last == item }
 }
 
 private struct ItemRow: View {
     @Environment(BackupModel.self) private var model
-    let item: PhoneItem
+    let row: ReviewRow
     @Bindable var review: ReviewSession
-    let note: LocalizedStringKey?
-    let preview: (PhoneItem) -> Void
+    let preview: ([PhoneItem]) -> Void
+
+    private var item: PhoneItem { row.item }
 
     var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            line
+            if row.isLastInGroup, let group = row.group, review.isWholeGroupSelected(group) {
+                Label("Every copy in this group is selected.", systemImage: "exclamationmark.triangle")
+                    .font(.caption).foregroundStyle(.orange)
+            }
+        }
+        // Extra copies are indented under the oldest one, so each group reads as a block.
+        .padding(.leading, row.group != nil && !row.isOldestCopy ? 24 : 0)
+    }
+
+    private var line: some View {
         HStack(spacing: 10) {
             Toggle("", isOn: Binding(
                 get: { review.selected.contains(item.relativePath) },
@@ -334,7 +375,7 @@ private struct ItemRow: View {
             .labelsHidden()
             .toggleStyle(.checkbox)
 
-            Button { preview(item) } label: {
+            Button { preview([item]) } label: {
                 ZStack {
                     RoundedRectangle(cornerRadius: 6).fill(.quaternary)
                     if let image = review.thumbnails[item.relativePath] {
@@ -362,8 +403,8 @@ private struct ItemRow: View {
             VStack(alignment: .leading, spacing: 4) {
                 HStack(spacing: 6) {
                     Text(verbatim: item.filename).font(.body.weight(.medium))
-                    if let note {
-                        Text(note).font(.caption).foregroundStyle(.secondary)
+                    if row.isOldestCopy {
+                        Text("Oldest copy").font(.caption).foregroundStyle(.secondary)
                     }
                 }
                 Text(verbatim: item.reviewDetails)
@@ -376,6 +417,5 @@ private struct ItemRow: View {
             Text(verbatim: ByteCountFormatter.string(fromByteCount: item.size, countStyle: .file))
                 .font(.body.monospacedDigit())
         }
-        .padding(.vertical, 2)
     }
 }

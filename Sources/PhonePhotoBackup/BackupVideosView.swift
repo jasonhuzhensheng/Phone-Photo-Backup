@@ -42,18 +42,30 @@ final class BackupVideoBrowser {
     private(set) var thumbnails: [String: NSImage] = [:]
     private(set) var durations: [String: Double] = [:]
     private(set) var trashResult: (count: Int, bytes: Int64, errors: [String])?
+    /// Highlighted rows; separate from `marked`, which is what the check boxes show.
+    var selection: Set<String> = []
+    var search = ""
     @ObservationIgnored private var task: Task<Void, Never>?
     @ObservationIgnored private var requested: Set<String> = []
 
     var markedVideos: [BackupVideo] { videos.filter { marked.contains($0.id) } }
     var markedBytes: Int64 { markedVideos.reduce(0) { $0 + $1.size } }
     var listedBytes: Int64 { listed.reduce(0) { $0 + $1.size } }
+    /// What the list shows after searching, in list order; the preview pages through these.
+    var shown: [BackupVideo] { listed.filter { AIListFilter.matches(searchText(of: $0), search) } }
+
+    func searchText(of video: BackupVideo) -> String { video.filename + " " + video.folder }
+
+    func mark(_ list: [BackupVideo], _ on: Bool) {
+        if on { marked.formUnion(list.map(\.id)) } else { marked.subtract(list.map(\.id)) }
+    }
 
     func scan(_ root: URL) {
         task?.cancel()
         self.root = root
         stage = .scanning
         marked = []
+        selection = []
         trashResult = nil
         task = Task {
             let result = await Task.detached(priority: .userInitiated) {
@@ -107,12 +119,12 @@ final class BackupVideoBrowser {
         return parts.joined(separator: " · ")
     }
 
-    /// Moves the marked videos to the Trash, where they can be put back until it is emptied.
-    func moveMarkedToTrash() {
+    /// Moves videos to the Trash, where they can be put back until it is emptied.
+    func moveToTrash(_ list: [BackupVideo]) {
         var gone: Set<String> = []
         var bytes: Int64 = 0
         var errors: [String] = []
-        for video in markedVideos {
+        for video in list {
             do {
                 try FileManager.default.trashItem(at: video.url, resultingItemURL: nil)
                 gone.insert(video.id)
@@ -123,6 +135,7 @@ final class BackupVideoBrowser {
         }
         ErrorReport.noteFileErrors("把备份视频移到废纸篓", errors, total: gone.count + errors.count)
         marked.subtract(gone)
+        selection.subtract(gone)
         videos.removeAll { gone.contains($0.id) }
         trashResult = (gone.count, bytes, errors)
     }
@@ -148,6 +161,8 @@ struct BackupVideosView: View {
     @State private var browser = BackupVideoBrowser()
     @State private var previewing: PreviewTarget?
     @State private var confirmingTrash = false
+    /// What the open confirmation is about: the marked videos, or the rows picked with ⌫ or the menu.
+    @State private var trashing: [BackupVideo] = []
     @State private var showingTrashErrors = false
 
     var body: some View {
@@ -177,7 +192,7 @@ struct BackupVideosView: View {
             if let url = model.destinationURL { browser.scan(url) }
         }
         .sheet(item: $previewing) { target in
-            let entries = browser.listed.map {
+            let entries = browser.shown.map {
                 PreviewEntry(id: $0.id, filename: $0.filename, size: $0.size,
                              details: browser.details(of: $0), isVideo: true, fileURL: $0.url)
             }
@@ -187,11 +202,11 @@ struct BackupVideosView: View {
                               markedText: "Will be moved to the Trash")
                 .environment(model)
         }
-        .confirmationDialog("Move the marked videos to the Trash?", isPresented: $confirmingTrash) {
-            Button("Move to Trash", role: .destructive) { browser.moveMarkedToTrash() }
+        .confirmationDialog("Move these videos to the Trash?", isPresented: $confirmingTrash) {
+            Button("Move to Trash", role: .destructive) { browser.moveToTrash(trashing) }
             Button("Cancel", role: .cancel) {}
         } message: {
-            Text("\(browser.marked.count.formatted()) videos (\(bytes(browser.markedBytes))) will be moved to the Trash. You can put them back until you empty the Trash. A video that is still on a phone is copied again by that phone's next backup; videos already imported into Photos stay there.")
+            Text("\(trashing.count.formatted()) videos (\(bytes(trashing.reduce(0) { $0 + $1.size }))) will be moved to the Trash. You can put them back until you empty the Trash. A video that is still on a phone is copied again by that phone's next backup; videos already imported into Photos stay there.")
         }
     }
 
@@ -226,19 +241,41 @@ struct BackupVideosView: View {
                                        description: Text(verbatim: message))
             case .ready:
                 VStack(spacing: 0) {
-                    if browser.listed.isEmpty {
-                        ContentUnavailableView("No videos here", systemImage: "video.slash")
-                    } else {
-                        List(browser.listed) { video in
-                            VideoRow(video: video, browser: browser) { previewing = PreviewTarget(id: video.id) }
-                        }
-                        .listStyle(.inset)
+                    AIRows(id: "backup-videos", rows: browser.listed, selection: .multi($browser.selection)) { video in
+                        VideoRow(video: video, browser: browser) { play([video]) }
                     }
+                    .search(text: $browser.search, prompt: String(localized: "Search videos")) { browser.searchText(of: $0) }
+                    .typeSelect { $0.filename }
+                    .rowMenu { videos in
+                        Button("Play") { play(videos) }
+                        Button("Show in Finder") { NSWorkspace.shared.activateFileViewerSelecting(videos.map(\.url)) }
+                        Divider()
+                        Button("Mark") { browser.mark(videos, true) }
+                            .disabled(videos.allSatisfy { browser.marked.contains($0.id) })
+                        Button("Unmark") { browser.mark(videos, false) }
+                            .disabled(!videos.contains { browser.marked.contains($0.id) })
+                        Divider()
+                        Button("Move to Trash…", role: .destructive) { askToTrash(videos) }.disabled(model.isBusy)
+                    }
+                    .onOpen(play)
+                    .onSpace(play)
+                    .onDelete(askToTrash)
+                    .empty(String(localized: "No videos here"), systemImage: "video.slash")
                     Divider()
                     footer.padding(12)
                 }
             }
         }
+    }
+
+    private func play(_ videos: [BackupVideo]) {
+        if let first = videos.first { previewing = PreviewTarget(id: first.id) }
+    }
+
+    private func askToTrash(_ videos: [BackupVideo]) {
+        guard !videos.isEmpty, !model.isBusy else { return }
+        trashing = videos
+        confirmingTrash = true
     }
 
     private var footer: some View {
@@ -271,7 +308,7 @@ struct BackupVideosView: View {
                     .foregroundStyle(.secondary)
                 Button("Clear") { browser.marked = [] }
             }
-            Button("Move to Trash…", role: .destructive) { confirmingTrash = true }
+            Button("Move to Trash…", role: .destructive) { askToTrash(browser.markedVideos) }
                 .disabled(browser.marked.isEmpty || model.isBusy)
                 .help(model.isBusy ? "Wait until the backup or import has finished" : "Move the marked videos to the Trash")
         }
@@ -350,12 +387,7 @@ private struct VideoRow: View {
             Text(verbatim: ByteCountFormatter.string(fromByteCount: video.size, countStyle: .file))
                 .font(.body.monospacedDigit())
         }
-        .padding(.vertical, 2)
         .onAppear { browser.loadDetails(video) }
-        .contextMenu {
-            Button("Play") { preview() }
-            Button("Show in Finder") { NSWorkspace.shared.activateFileViewerSelecting([video.url]) }
-        }
     }
 }
 

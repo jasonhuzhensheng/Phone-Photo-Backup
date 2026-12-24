@@ -91,7 +91,7 @@ final class BackupModel {
     /// Phones already handled automatically since the app started.
     @ObservationIgnored private var autoRan: Set<String> = []
     /// The developer self-check must never touch a real phone or the Photos library.
-    private let isSelfCheck = ProcessInfo.processInfo.environment["PPB_SNAPSHOT_DIR"] != nil
+    private let isSelfCheck = SelfCheck.directory != nil
 
     private var task: Task<Void, Never>?
     private static let sourceKey = "sourcePath", destinationKey = "destinationPath", referencesKey = "referencePaths"

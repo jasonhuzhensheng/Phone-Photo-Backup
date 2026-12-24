@@ -48,7 +48,7 @@ final class Updater {
     private var canUpdate: Bool {
         Bundle.main.bundleURL.pathExtension == "app"
             && Bundle.main.bundleIdentifier != nil
-            && ProcessInfo.processInfo.environment["PPB_SNAPSHOT_DIR"] == nil
+            && SelfCheck.directory == nil
     }
 
     /// Where to look for releases. `PPB_UPDATE_FEED` overrides it for testing with a local file.

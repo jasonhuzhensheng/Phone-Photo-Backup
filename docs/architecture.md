@@ -2,7 +2,7 @@
 
 ## 当前实现
 
-项目是 macOS 原生桌面应用（Swift 6 + SwiftUI，最低 macOS 14）。来源有两种：通过 USB 直连的手机（iPhone/iPad，或 PTP 模式的安卓手机，经 ImageCaptureCore 读取），或已导出到电脑的文件夹；目标是另一个本地备份位置。程序不调用云服务，不转换媒体内容（对支持 HEIF 的设备请求原始 HEIC/HEVC 而非转码后的 JPEG/H.264），不修改或删除手机上的文件。
+项目是 macOS 原生桌面应用（Swift 6 + SwiftUI，最低 macOS 14.4）。来源有两种：通过 USB 直连的手机（iPhone/iPad，或 PTP 模式的安卓手机，经 ImageCaptureCore 读取），或已导出到电脑的文件夹；目标是另一个本地备份位置。程序不调用云服务，不转换媒体内容（对支持 HEIF 的设备请求原始 HEIC/HEVC 而非转码后的 JPEG/H.264），不修改或删除手机上的文件。
 
 ## 模块职责与数据流
 
