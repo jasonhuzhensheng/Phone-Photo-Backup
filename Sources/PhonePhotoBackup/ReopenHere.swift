@@ -53,6 +53,30 @@ enum ReopenHere {
         }
         NSApp.windows.forEach(mark)
         watchActivation()
+        parkWhileHidden()
+    }
+
+    /// App 被隐藏（⌘H、后台拉起）时把主窗口撤下，显示回来时再放回。
+    /// 隐藏着的窗口内容一刷新，程序坞就要重截一次窗口图：2026-12-27 AI硬件 后台每 5 秒刷新，
+    /// 程序坞每分钟重画 25 次，占 65% CPU，拖慢整台电脑。撤下的窗口不进窗口服务器，没人截图。
+    private static var parked: [NSWindow] = []
+    private static var hideObservers: [NSObjectProtocol] = []
+    private static func parkWhileHidden() {
+        guard hideObservers.isEmpty else { return }
+        let nc = NotificationCenter.default
+        hideObservers.append(nc.addObserver(forName: NSApplication.didHideNotification, object: nil, queue: .main) { _ in
+            MainActor.assumeIsolated {
+            let ws = NSApp.windows.filter { $0.isVisible && isMainWindow($0) }
+            ws.forEach { $0.orderOut(nil) }
+            parked += ws
+            }
+        })
+        hideObservers.append(nc.addObserver(forName: NSApplication.didUnhideNotification, object: nil, queue: .main) { _ in
+            MainActor.assumeIsolated {
+            let ws = parked; parked = []
+            ws.forEach { $0.orderFront(nil) }
+            }
+        })
     }
 
     /// `applicationShouldHandleReopen` 里直接 `return ReopenHere.handleReopen()`。
