@@ -44,8 +44,8 @@ struct Manifest: Codable {
     }
 
     /// Adds a version for `relativePath`, or refreshes it when the same bytes were seen before.
-    mutating func record(_ relativePath: String, sha256: String, size: Int64, backupPath: String) {
-        let now = Self.timestamp()
+    mutating func record(_ relativePath: String, sha256: String, size: Int64, backupPath: String,
+                         at now: String = Self.timestamp()) {
         var versions = files[relativePath] ?? []
         if let index = versions.firstIndex(where: { $0.sha256 == sha256 }) {
             versions[index].lastSeen = now
@@ -73,7 +73,9 @@ struct Manifest: Codable {
 
     static func load(from path: String, sourceName: String) throws -> Manifest {
         guard FileManager.default.fileExists(atPath: path) else {
-            return Manifest(schemaVersion: BackupEngine.schemaVersion, sourceName: sourceName, updatedAt: nil, files: [:])
+            var manifest = Manifest(schemaVersion: BackupEngine.schemaVersion, sourceName: sourceName, updatedAt: nil, files: [:])
+            manifest.merge(ProgressJournal.entries(in: (path as NSString).deletingLastPathComponent))
+            return manifest
         }
         let data: Data
         do {
@@ -82,10 +84,11 @@ struct Manifest: Codable {
         } catch {
             throw BackupError(.manifestUnreadable)
         }
-        guard let manifest = try? JSONDecoder().decode(Manifest.self, from: data),
+        guard var manifest = try? JSONDecoder().decode(Manifest.self, from: data),
               manifest.schemaVersion == BackupEngine.schemaVersion,
               manifest.sourceName == sourceName
         else { throw BackupError(.manifestMismatch) }
+        manifest.merge(ProgressJournal.entries(in: (path as NSString).deletingLastPathComponent))
         return manifest
     }
 
@@ -100,9 +103,10 @@ struct Manifest: Codable {
     /// Reads a manifest without checking which source it belongs to.
     static func read(from path: String) throws -> Manifest {
         let data = try Data(contentsOf: URL(fileURLWithPath: path))
-        guard let manifest = try? JSONDecoder().decode(Manifest.self, from: data),
+        guard var manifest = try? JSONDecoder().decode(Manifest.self, from: data),
               manifest.schemaVersion == BackupEngine.schemaVersion
         else { throw BackupError(.manifestUnreadable) }
+        manifest.merge(ProgressJournal.entries(in: (path as NSString).deletingLastPathComponent))
         return manifest
     }
 }

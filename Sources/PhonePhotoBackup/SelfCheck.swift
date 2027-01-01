@@ -25,6 +25,10 @@ enum SelfCheck {
             model.startBackup()
             await waitUntil { model.phase != .backingUp }
             snapshot(output.appendingPathComponent("3-finished.png"))
+            model.showSampleProgress(true)
+            try? await Task.sleep(for: .milliseconds(400))
+            snapshot(output.appendingPathComponent("3b-progress.png"))
+            model.showSampleProgress(false)
             openVideos()
             try? await Task.sleep(for: .seconds(4))
             snapshot(output.appendingPathComponent("4-videos.png"), windowID: BackupVideosView.windowID)

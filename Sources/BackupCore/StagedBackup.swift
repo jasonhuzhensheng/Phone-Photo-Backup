@@ -82,6 +82,7 @@ extension BackupEngine {
     ///
     /// A file is not fetched again when the manifest already records a version of it with the same
     /// size and that copy is still present in the backup folder, so re-running after a stop is quick.
+    /// Every stored file is journaled at once, so this also holds after a crash or restart.
     public static func runStaged(
         _ plan: BackupPlan,
         fetch: Fetch,
@@ -99,6 +100,12 @@ extension BackupEngine {
                 try FS.writeAtomically(Data((deviceID + "\n").utf8), to: marker)
             }
         }
+
+        // Other backups find this one by its manifest, so it exists from the start.
+        let interrupted = FileManager.default.fileExists(atPath: ProgressJournal.path(in: backupDir))
+        if !FileManager.default.fileExists(atPath: manifestPath) { try manifest.write(to: manifestPath) }
+        let journal = ProgressJournal(backupDir: backupDir)
+        var cleaned = !interrupted
 
         // Leftovers from interrupted runs (and from versions that staged inside the backup folder).
         try? FileManager.default.removeItem(atPath: (backupDir as NSString).appendingPathComponent(stagingFolderName))
@@ -122,13 +129,17 @@ extension BackupEngine {
             do {
                 if let index = recordedCopy(of: file, in: manifest, backupDir: backupDir) {
                     manifest.touch(file.relativePath, version: index)
-                    outcome = .unchanged
+                    outcome = .skipped
                 } else {
+                    if !cleaned {
+                        cleaned = true
+                        removeUnfinishedCopies(besides: (backupDir as NSString).appendingPathComponent(file.relativePath))
+                    }
                     let downloaded = try await fetch(file, staging).path
                     defer { unlink(downloaded) } // no-op once the file has been moved into place
                     guard FS.contains(staging.path, downloaded) else { throw BackupError(.downloadIncomplete) }
                     outcome = try place(downloaded, as: file, backupDir: backupDir, sameVolume: sameVolume,
-                                        existing: plan.existing, stored: &stored, manifest: &manifest, report: &report)
+                                        existing: plan.existing, stored: &stored, manifest: &manifest, journal: journal)
                 }
                 report.count(outcome, size: file.size)
             } catch {
@@ -136,6 +147,8 @@ extension BackupEngine {
                     report.cancelled = true
                     break
                 }
+                // A drive that is gone would fail every remaining file: stop, and continue later.
+                guard FileManager.default.fileExists(atPath: backupDir) else { throw BackupError(.destinationGone) }
                 report.errors.append("\(file.relativePath): \(error.localizedDescription)")
             }
             progress?(offset + 1, total, file, outcome)
@@ -147,6 +160,7 @@ extension BackupEngine {
         } catch {
             throw BackupError(.manifestNotSaved(error.localizedDescription))
         }
+        journal.finish()
         return report
     }
 
@@ -178,7 +192,7 @@ extension BackupEngine {
     /// Verifies a fetched file and moves or copies it to its place in the backup folder.
     private static func place(
         _ downloaded: String, as file: PlannedFile, backupDir: String, sameVolume: Bool,
-        existing: ExistingBackups, stored: inout [String: String], manifest: inout Manifest, report: inout BackupReport
+        existing: ExistingBackups, stored: inout [String: String], manifest: inout Manifest, journal: ProgressJournal
     ) throws -> FileOutcome {
         let info = try FS.lstatInfo(downloaded)
         let size = Int64(info.st_size)
@@ -216,6 +230,8 @@ extension BackupEngine {
         let backupRelative = relativePath(of: target, from: backupDir)
         manifest.record(file.relativePath, sha256: digest, size: size, backupPath: backupRelative)
         if stored[digest] == nil { stored[digest] = backupRelative }
+        journal.add(.init(path: file.relativePath, sha256: digest, size: size, stored: backupRelative,
+                          time: Manifest.timestamp()))
         return outcome
     }
 }

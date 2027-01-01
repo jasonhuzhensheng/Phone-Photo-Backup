@@ -14,6 +14,7 @@ public struct BackupError: LocalizedError, Equatable, Sendable {
         case manifestMismatch
         case manifestNotSaved(String)
         case downloadIncomplete
+        case destinationGone
     }
 
     public let kind: Kind
@@ -41,6 +42,8 @@ public struct BackupError: LocalizedError, Equatable, Sendable {
             String(localized: "Files were copied, but the manifest could not be saved: \(detail)")
         case .downloadIncomplete:
             String(localized: "The file read from the device is incomplete; run the backup again.")
+        case .destinationGone:
+            String(localized: "The backup drive was disconnected. Reconnect it and the backup continues where it stopped.")
         }
     }
 }
@@ -84,6 +87,8 @@ public enum FileOutcome: String, Sendable {
     case copied
     /// Already in this backup.
     case unchanged
+    /// Recorded by an earlier or interrupted run, so it was not read again. Counted as unchanged.
+    case skipped
     /// Same content already stored in another backup on the destination; not stored again.
     case duplicate
     case error
@@ -197,6 +202,11 @@ public enum BackupEngine {
         try FileManager.default.createDirectory(atPath: backupDir, withIntermediateDirectories: true)
         let manifestPath = (backupDir as NSString).appendingPathComponent(manifestName)
         var manifest = try Manifest.load(from: manifestPath, sourceName: plan.sourceName)
+        // Files stored by a run that was interrupted: not read again while size and date are the same.
+        let interrupted = Dictionary(ProgressJournal.entries(in: backupDir).map { ($0.path, $0) }) { $1 }
+        if !FileManager.default.fileExists(atPath: manifestPath) { try manifest.write(to: manifestPath) }
+        let journal = ProgressJournal(backupDir: backupDir)
+        var cleaned = interrupted.isEmpty
         var report = BackupReport(backupDirectory: plan.backupDirectory)
         var stored = manifest.storedPathsByDigest()
         let total = plan.files.count
@@ -210,10 +220,22 @@ public enum BackupEngine {
             do {
                 let source = (sourceDir as NSString).appendingPathComponent(file.relativePath)
                 let before = try FileSnapshot(path: source)
+                let modified = try modificationTime(source)
+                if let entry = interrupted[file.relativePath], entry.size == before.size, entry.modified == modified,
+                   recordedCopy(of: PlannedFile(relativePath: file.relativePath, size: before.size),
+                                in: manifest, backupDir: backupDir) != nil {
+                    report.count(.skipped, size: before.size)
+                    progress?(offset + 1, total, file, .skipped)
+                    continue
+                }
                 let digest = try sha256(of: source)
                 guard try FileSnapshot(path: source) == before else { throw BackupError(.sourceChanged) }
 
                 var target = (backupDir as NSString).appendingPathComponent(file.relativePath)
+                if !cleaned {
+                    cleaned = true
+                    removeUnfinishedCopies(besides: target)
+                }
                 if try existsAsSameFile(target, digest: digest) {
                     outcome = .unchanged
                 } else if let own = storedCopy(stored[digest], in: backupDir, size: before.size) {
@@ -239,7 +261,12 @@ public enum BackupEngine {
                 let backupRelative = relativePath(of: target, from: backupDir)
                 manifest.record(file.relativePath, sha256: digest, size: before.size, backupPath: backupRelative)
                 if stored[digest] == nil { stored[digest] = backupRelative }
+                journal.add(.init(path: file.relativePath, sha256: digest, size: before.size, stored: backupRelative,
+                                  time: Manifest.timestamp(), modified: modified))
             } catch {
+                // A drive that is gone would fail every remaining file: stop, and continue later.
+                guard FileManager.default.fileExists(atPath: backupDir) else { throw BackupError(.destinationGone) }
+                guard FileManager.default.fileExists(atPath: sourceDir) else { throw BackupError(.sourceMissing) }
                 report.errors.append("\(file.relativePath): \(error.localizedDescription)")
             }
             progress?(offset + 1, total, file, outcome)
@@ -251,10 +278,16 @@ public enum BackupEngine {
         } catch {
             throw BackupError(.manifestNotSaved(error.localizedDescription))
         }
+        journal.finish()
         return report
     }
 
     // MARK: Helpers
+
+    private static func modificationTime(_ path: String) throws -> Int64 {
+        let time = try FS.lstatInfo(path).st_mtimespec
+        return Int64(time.tv_sec) * 1_000_000_000 + Int64(time.tv_nsec)
+    }
 
     public static func sha256(of path: String) throws -> String {
         let handle = try FileHandle(forReadingFrom: URL(fileURLWithPath: path))

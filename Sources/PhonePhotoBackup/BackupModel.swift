@@ -49,6 +49,17 @@ final class BackupModel {
     private(set) var processedBytes: Int64 = 0
     private(set) var currentFile = ""
     private(set) var report: BackupReport?
+    /// Time left for the running backup or import; nil until there is a speed to go by.
+    private(set) var timeLeft: TimeLeft?
+    @ObservationIgnored private var estimator: TimeEstimator?
+    @ObservationIgnored private var timeLeftUpdated = Date.distantPast
+    /// Backups that were interrupted and go on when their phone (or folder) and drive are there.
+    private(set) var unfinished: [PendingBackup] = []
+    /// The running (or just finished) backup continues an interrupted one.
+    private(set) var isResuming = false
+    /// Items chosen for deletion before the interruption were left alone.
+    private(set) var resumedWithoutDeleting = false
+    @ObservationIgnored private var excludedPaths: Set<String> = []
     var alertMessage: String?
     var confirmingStart = false
     /// Folders already backed up elsewhere (another drive, an old export…) to compare with.
@@ -109,7 +120,14 @@ final class BackupModel {
         devices.onDeviceAdded = { [weak self] id in self?.deviceConnected(id) }
         devices.onDeviceRemoved = { [weak self] id in self?.deviceDisconnected(id) }
         if !isSelfCheck {
+            unfinished = PendingBackup.load()
             devices.start()
+            // The drive may be plugged in (again) later than the phone.
+            NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.didMountNotification, object: nil,
+                                                              queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated { self?.resumeUnfinished() }
+            }
+            Task { self.resumeUnfinished() }
         }
     }
 
@@ -156,6 +174,7 @@ final class BackupModel {
     /// is then scanned, backed up and (if chosen) imported into Photos right away.
     private func deviceConnected(_ id: String) {
         guard !isBusy else { return }
+        if resumeUnfinished() { return }
         if sourceDevice == nil || autoStart { setSourceDevice(id) }
         runAutomaticallyIfNeeded(id)
     }
@@ -173,12 +192,74 @@ final class BackupModel {
         }
     }
 
+    // MARK: Continuing an interrupted backup
+
+    /// Continues an interrupted backup whose phone or folder and backup location are both there.
+    /// Files already stored are not read again. Nothing is ever deleted by a continued backup.
+    @discardableResult
+    private func resumeUnfinished() -> Bool {
+        guard !isSelfCheck, !isBusy, review == nil, !confirmingStart, !confirmingImport else { return false }
+        for pending in unfinished {
+            guard let destination = Self.existingFolder(pending.destination) else { continue }
+            let from: Source
+            if let id = pending.deviceID {
+                guard devices.device(id) != nil else { continue }
+                from = .device(id)
+                autoRan.insert(id)
+            } else if let folder = Self.existingFolder(pending.folder) {
+                from = .folder(folder)
+            } else { continue }
+            source = from
+            destinationURL = destination
+            invalidatePlan()
+            scan()
+            isResuming = true
+            let scanning = task
+            Task {
+                await scanning?.value
+                guard phase == .ready, source == from, let plan else { return }
+                excludedPaths = Set(pending.excluded)
+                if !excludedPaths.isEmpty { self.plan = plan.excluding(excludedPaths) }
+                resumedWithoutDeleting = pending.hadDeletion
+                startBackup()
+            }
+            return true
+        }
+        return false
+    }
+
+    private func rememberUnfinished(_ plan: BackupPlan) {
+        guard !isSelfCheck else { return }
+        let pending = PendingBackup(name: plan.sourceName, deviceID: plan.deviceID, folder: plan.sourceDirectory?.path,
+                                    destination: plan.backupDirectory.deletingLastPathComponent().path,
+                                    excluded: excludedPaths.sorted(),
+                                    hadDeletion: pendingDeletion != nil || resumedWithoutDeleting)
+        unfinished.removeAll { $0.id == pending.id }
+        unfinished.append(pending)
+        PendingBackup.save(unfinished)
+    }
+
+    /// The backup is done, or the user does not want it to go on.
+    func forgetUnfinished(_ id: String) {
+        guard unfinished.contains(where: { $0.id == id }) else { return }
+        unfinished.removeAll { $0.id == id }
+        PendingBackup.save(unfinished)
+    }
+
+    private var currentUnfinishedID: String? {
+        switch source {
+        case .device(let id): "device:" + id
+        case .folder(let url): "folder:" + url.path
+        case nil: nil
+        }
+    }
+
     private func deviceDisconnected(_ id: String) {
         guard source == .device(id) else { return }
         // A running backup waits for the phone to come back (see DeviceBrowser.download).
         if phase == .backingUp { return }
         if phase == .scanning {
-            cancel()
+            task?.cancel()
             alertMessage = DeviceBrowser.DeviceError.disconnected.localizedDescription
             return
         }
@@ -189,6 +270,8 @@ final class BackupModel {
 
     func setDestination(_ url: URL) {
         guard !isBusy else { return }
+        // Choosing another place also means the interrupted backup should not go on in the old one.
+        if url != destinationURL, let id = currentUnfinishedID { forgetUnfinished(id) }
         destinationURL = url
         UserDefaults.standard.set(url.path, forKey: Self.destinationKey)
         invalidatePlan()
@@ -240,7 +323,16 @@ final class BackupModel {
         report = nil
         importReport = nil
         deletionReport = nil
+        clearResumeState()
         phase = .idle
+    }
+
+    private func clearResumeState() {
+        isResuming = false
+        resumedWithoutDeleting = false
+        excludedPaths = []
+        timeLeft = nil
+        estimator = nil
     }
 
     // MARK: Actions
@@ -254,6 +346,7 @@ final class BackupModel {
         report = nil
         importReport = nil
         deletionReport = nil
+        clearResumeState()
         phase = .scanning
         task = Task {
             let result: Result<BackupPlan, Error>
@@ -321,6 +414,7 @@ final class BackupModel {
         if delete, !review.selected.isEmpty {
             pendingDeletion = (review.selectedItems, review.backUpSelected)
             if !review.backUpSelected {
+                excludedPaths = Set(review.selected)
                 self.plan = plan.excluding(review.selected)
             }
         }
@@ -336,6 +430,10 @@ final class BackupModel {
         report = nil
         importReport = nil
         deletionReport = nil
+        timeLeft = nil
+        estimator = nil
+        rememberUnfinished(plan)
+        let unfinishedID = currentUnfinishedID
 
         task = Task {
             // Keep the Mac awake while copying.
@@ -344,8 +442,12 @@ final class BackupModel {
                 reason: "Backing up phone photos")
             defer { ProcessInfo.processInfo.endActivity(activity) }
 
-            let progress: BackupProgress = { index, _, file, _ in
-                Task { @MainActor in self.recordProgress(index: index, file: file) }
+            let toRead = await Task.detached(priority: .userInitiated) { BackupEngine.filesToRead(plan) }.value
+            let rateKey = plan.deviceID == nil ? "backupRate.folder" : "backupRate.device"
+            self.startEstimate(files: toRead.count, bytes: toRead.reduce(0) { $0 + $1.size }, rateKey: rateKey)
+            let progress: BackupProgress = { index, _, file, outcome in
+                let now = Date.now
+                Task { @MainActor in self.recordProgress(index: index, file: file, outcome: outcome, at: now) }
             }
             let deviceID: String? = if case .device(let id) = source { id } else { nil }
             let devices = self.devices
@@ -367,6 +469,7 @@ final class BackupModel {
                 worker.cancel()
             }
             await Task.yield() // let queued progress updates land first
+            self.endEstimate(rateKey: rateKey)
             switch result {
             case .success(let report):
                 self.report = report
@@ -378,17 +481,27 @@ final class BackupModel {
                                                backupDirectory: report.backupDirectory, destination: destination)
                 }
                 self.pendingDeletion = nil
+                if report.cancelled, let unfinishedID { self.forgetUnfinished(unfinishedID) }
+                // From here on only the import can be interrupted; the deletion has been dealt with.
+                if let i = self.unfinished.firstIndex(where: { $0.id == unfinishedID }), self.unfinished[i].hadDeletion {
+                    self.unfinished[i].hadDeletion = false
+                    PendingBackup.save(self.unfinished)
+                }
                 if self.importsAfterBackup, !report.cancelled, let destination = self.destinationURL {
                     await self.performImport(folders: [report.backupDirectory], destination: destination, confirm: false)
                 } else {
                     self.phase = .finished
                     self.announceFinished()
                 }
+                if let unfinishedID { self.forgetUnfinished(unfinishedID) }
             case .failure(let error):
                 self.pendingDeletion = nil
                 self.phase = .ready
                 self.alertMessage = error.localizedDescription
-                ErrorReport.note(deviceID == nil ? "备份文件夹" : "从手机备份", error)
+                // An unplugged drive is not a fault of the app; the backup goes on when it is back.
+                if (error as? BackupError)?.kind != .destinationGone {
+                    ErrorReport.note(deviceID == nil ? "备份文件夹" : "从手机备份", error)
+                }
             }
         }
     }
@@ -419,7 +532,10 @@ final class BackupModel {
             let result = await deleteThroughPhotos(items, requireBackup: false,
                                                    backupDirectory: backupDirectory, destination: destination)
             let removed = Set(result.deletedPaths)
-            if let plan = self.plan, !removed.isEmpty { self.plan = plan.excluding(removed) }
+            if let plan = self.plan, !removed.isEmpty {
+                self.plan = plan.excluding(removed)
+                excludedPaths.formUnion(removed)
+            }
             review.finishDeletion(result, removed: removed)
             guard result.error == nil, self.review === review else { return }
             review.cancel()
@@ -614,6 +730,8 @@ final class BackupModel {
                 let library = await Task.detached(priority: .userInitiated) { PhotoLibraryImporter.libraryLookup() }.value
                 importStage = .importing
                 importTotal = todo.count
+                startEstimate(files: todo.count, bytes: todo.reduce(0) { $0 + $1.size }, rateKey: "importRate.device", overhead: Self.importOverhead)
+                defer { endEstimate(rateKey: "importRate.device") }
                 try FileManager.default.createDirectory(at: staging, withIntermediateDirectories: true)
                 var seen: Set<String> = []
 
@@ -623,8 +741,10 @@ final class BackupModel {
                         break
                     }
                     currentFile = item.primary.filename
+                    let handledBefore = result.alreadyInPhotos
                     defer {
                         importDone += 1
+                        recordImport(size: item.size, skipped: result.alreadyInPhotos > handledBefore)
                         if importDone % 25 == 0 { try? ledger.write(to: recordFolder) }
                     }
                     if library.contains(filename: item.primary.filename, date: item.primary.date) {
@@ -733,6 +853,8 @@ final class BackupModel {
                 let index = await Task.detached(priority: .userInitiated) { PhotoLibraryImporter.libraryLookup() }.value
                 importStage = .importing
                 importTotal = plan.items.count
+                startEstimate(files: plan.items.count, bytes: plan.totalBytes, rateKey: "importRate.backup", overhead: Self.importOverhead)
+                defer { endEstimate(rateKey: "importRate.backup") }
 
                 for item in plan.items {
                     if Task.isCancelled {
@@ -740,6 +862,7 @@ final class BackupModel {
                         break
                     }
                     currentFile = item.primary.filename
+                    let handledBefore = result.alreadyInPhotos
                     let date = await PhotoLibraryImporter.captureDate(of: item.primary.url)
                     if index.contains(filename: item.primary.filename, date: date) {
                         ledger.record(item, assetID: nil, existing: true)
@@ -754,6 +877,7 @@ final class BackupModel {
                         }
                     }
                     importDone += 1
+                    recordImport(size: item.files.reduce(0) { $0 + $1.size }, skipped: result.alreadyInPhotos > handledBefore)
                     if importDone % 25 == 0 { try? ledger.write(to: destination) }
                 }
             }
@@ -779,11 +903,59 @@ final class BackupModel {
         if autoStart { NSSound(named: "Glass")?.play() }
     }
 
+    /// Stops what is running. A backup stopped by the user does not start again by itself.
     func cancel() {
+        if phase == .backingUp || phase == .importing || isResuming, let id = currentUnfinishedID { forgetUnfinished(id) }
         task?.cancel()
     }
 
-    private func recordProgress(index: Int, file: PlannedFile) {
+    // MARK: Time left
+
+    /// Adding an item to Photos takes about as long as reading this many bytes.
+    private static let importOverhead: Int64 = 4 << 20
+
+    private func startEstimate(files: Int, bytes: Int64, rateKey: String, overhead: Int64 = 256 << 10) {
+        let prior = UserDefaults.standard.object(forKey: rateKey) as? Double
+        estimator = TimeEstimator(files: files, bytes: bytes, overhead: overhead, priorRate: prior)
+        timeLeft = nil
+        updateTimeLeft(now: .now, force: true)
+    }
+
+    /// Remembers the measured speed, so the next run has a first guess right away.
+    private func endEstimate(rateKey: String) {
+        if let rate = estimator?.measuredRate, !isSelfCheck { UserDefaults.standard.set(rate, forKey: rateKey) }
+        estimator = nil
+        timeLeft = nil
+    }
+
+    private func recordImport(size: Int64, skipped: Bool) {
+        if skipped { estimator?.drop(size: size) } else { estimator?.add(size: size, skipped: false) }
+        updateTimeLeft(now: .now)
+    }
+
+    /// At most every five seconds, so the numbers can be read.
+    private func updateTimeLeft(now: Date, force: Bool = false) {
+        guard force || timeLeft == nil || now.timeIntervalSince(timeLeftUpdated) >= 5 else { return }
+        guard let estimator, let remaining = estimator.remaining else { return }
+        timeLeftUpdated = now
+        timeLeft = TimeLeft(seconds: TimeEstimator.rounded(remaining), finish: now.addingTimeInterval(remaining),
+                            bytesPerSecond: estimator.bytesPerSecond)
+    }
+
+    /// Self-check only: a backup in the middle of its run, for the window snapshots.
+    func showSampleProgress(_ show: Bool) {
+        guard isSelfCheck, let plan else { return }
+        phase = show ? .backingUp : .finished
+        processedFiles = plan.files.count / 3
+        processedBytes = plan.totalBytes / 3
+        currentFile = plan.files.first?.relativePath ?? ""
+        isResuming = show
+        timeLeft = show ? TimeLeft(seconds: 9000, finish: .now.addingTimeInterval(9000), bytesPerSecond: 38_000_000) : nil
+    }
+
+    private func recordProgress(index: Int, file: PlannedFile, outcome: FileOutcome, at now: Date) {
+        estimator?.add(size: file.size, skipped: outcome == .skipped, at: now)
+        updateTimeLeft(now: now)
         guard phase == .backingUp, index > processedFiles else { return }
         processedFiles = index
         processedBytes += file.size

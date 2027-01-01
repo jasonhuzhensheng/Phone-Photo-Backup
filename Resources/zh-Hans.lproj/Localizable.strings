@@ -276,3 +276,12 @@
 "Mark" = "勾选";
 "Unmark" = "取消勾选";
 "Show Full Size" = "查看大图";
+"About %@ left" = "大约还要 %@";
+"About %@ left, done around %@" = "大约还要 %1$@，预计 %2$@ 完成";
+"Estimating the time left…" = "正在估算剩余时间…";
+"%@/s" = "%@/秒";
+"Continuing the interrupted backup. Files already saved are not copied again." = "接着上次没备完的继续，已经存好的不会重复复制。";
+"The items you had chosen to delete were not deleted, because the backup was interrupted." = "备份中途断过，之前选好要删除的项目没有删除。";
+"The backup of %@ was interrupted. It continues by itself when the source and the backup drive are connected." = "“%@”的备份上次没做完。来源和备份盘都接上后会自动接着备。";
+"Don’t Continue" = "不再继续";
+"The backup drive was disconnected. Reconnect it and the backup continues where it stopped." = "备份盘断开了。重新接上后会从断开的地方接着备。";

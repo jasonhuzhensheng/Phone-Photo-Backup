@@ -16,6 +16,8 @@
 | `Sources/BackupCore/DirectImport.swift` | `TimeIndexedLibrary`：按拍摄时间索引图库，只对时间吻合的项目读取文件名（规则同 `LibraryIndex`）；手机项目配对为照片/视频/实况照片；导入记录里的手机文件记录（设备 + 路径 + 大小） | 纯逻辑；文件名读取由注入的闭包完成 |
 | `Sources/BackupCore/ExistingBackups.swift` | 跨备份去重索引：备份盘上所有带清单的 `*_backup` 文件夹，加上用户选的「参照文件夹」（本 App 的备份用清单；普通文件夹逐个列出）。预览按「文件名 + 大小」估算已备份数量，备份时按 SHA-256 精确匹配（普通文件夹只对大小相同的文件计算哈希）| 只读；重复文件不再存储，清单里 `backup_path` 记为 `../其他备份/…` |
 | `Sources/BackupCore/Manifest.swift` | 读写 `.phone-photo-backup.json`（schema 1，与旧 Python 版兼容） | 原子写入；无法读取或不匹配时在复制前中止 |
+| `Sources/BackupCore/ProgressJournal.swift` | 备份进行中逐条记录已存文件的日志，读清单时合并 | 清单写完后删除；半行或损坏的行忽略 |
+| `Sources/BackupCore/TimeEstimate.swift` | 按最近速度估算剩余时间 | 没有速度时返回 nil，界面显示“正在估算” |
 | `Sources/BackupCore/FileSystem.swift` | POSIX 辅助：`lstat`、排他创建、排他发布、元数据复制 | 不跟随符号链接 |
 | `Sources/PhonePhotoBackup/DeviceBrowser.swift` | ImageCaptureCore：发现 USB 设备、打开会话、读取完整文件列表（含 Live Photo 视频等附属文件）、下载单个文件、按范围读取文件片段（预览、查重）、请求指定尺寸的缩略图；文件数连续 8 秒不变才算列表读完（大图库要约 30 秒）；按路径找不到时按「文件名 + 大小」重新定位；手机锁定或断开时等待恢复并重读列表 | 只读设备；不删除、不上传 |
 | `Sources/PhonePhotoBackup/PhotoLibraryImporter.swift` | PhotoKit：申请读写权限、读取图库已有项目的文件名与创建时间、读取备份文件的拍摄时间（EXIF/视频元数据，缺失时用文件时间）、创建照片/视频/实况照片并加入“从旧手机导入”相簿；实况照片配对失败时分开导入 | 只添加，不修改或删除图库中已有项目；`shouldMoveFile = false`，备份文件保持不动 |
@@ -29,7 +31,7 @@
 | `Sources/PhonePhotoBackup/Updater.swift` | 检查更新（启动时每天最多一次，可关闭；菜单“检查更新…”）、更新窗口、下载进度、调用核心校验、启动替换脚本后退出 | 只在用户点“安装并重启”且没有备份或导入进行时安装；自检模式和无 bundle 运行时不检查 |
 | `Sources/PhonePhotoBackup/AppLanguage.swift` | 应用菜单「语言」：跟随系统 / English / 简体中文，写入本应用的 `AppleLanguages`，提示重新打开 | 只改本应用设置；有备份或导入进行时不重新打开 |
 | `Sources/BackupCore/BackupIndex.swift` | 只读索引：从备份位置里各备份的清单得到每个备份的文件数、大小、上次备份时间，以及全部备份副本（路径、手机上的路径、大小、首次备份时间） | 只读清单，不打开媒体文件 |
-| `Sources/PhonePhotoBackup/PhotoBackupMCP.swift`、`McpKit.swift` | 给 Claude 用的 MCP：`PhonePhotoBackup --mcp` 走标准输入输出；同一套工具也可从命令行调用（`--tools`、`--tool <工具> 参数=值`，短命令 `~/.local/bin/photobackup`），供脚本和以后的定时备份用（入口 `Entry.main` 用 `McpKit.handleCommandLine` 在建任何窗口前分流）。`get_backup_status`、`find_backed_up_photos` 在 MCP 进程里直接读清单（查找时读照片 EXIF/视频元数据取拍摄日期，返回缩略图）；`start_backup` 转发给正在运行的 App 的本机接口 `127.0.0.1:47823`（`LocalAPI`：`GET /status`、`POST /backup`），App 没开就 `open -g` 带 `--launched-by-mcp` 在后台打开（此时不抢前台）。应用菜单「接入 Claude（MCP）…」一键写入 Claude Code 和 Claude 桌面版并安装 `photobackup` 短命令 | 不带 `confirm: true` 只扫描预览；确认后走和界面相同的 `startBackup`，跳过检查清单（MCP 不做任何删除）；`source_path` 只这次用，不改保存的来源；只监听 127.0.0.1 |
+| `Sources/PhonePhotoBackup/PhotoBackupMCP.swift`、`McpKit.swift` | 给 Claude 用的 MCP：`PhonePhotoBackup --mcp` 走标准输入输出；同一套工具也可从命令行调用（`--tools`、`--tool <工具> 参数=值`，短命令 `~/.local/bin/photobackup`），供脚本和以后的定时备份用（入口 `Entry.main` 用 `McpKit.handleCommandLine` 在建任何窗口前分流）。`get_backup_status`、`find_backed_up_photos` 在 MCP 进程里直接读清单（查找时读照片 EXIF/视频元数据取拍摄日期，返回缩略图）；`start_backup` 转发给正在运行的 App 的本机接口 `127.0.0.1:47823`（`LocalAPI`：`GET /status`、`POST /backup`、`POST /stop`），App 没开就 `open -g` 带 `--launched-by-mcp` 在后台打开（此时不抢前台）。应用菜单「接入 Claude（MCP）…」一键写入 Claude Code 和 Claude 桌面版并安装 `photobackup` 短命令 | 不带 `confirm: true` 只扫描预览；确认后走和界面相同的 `startBackup`，跳过检查清单（MCP 不做任何删除）；`source_path` 只这次用，不改保存的来源；只监听 127.0.0.1 |
 | `Sources/PhonePhotoBackup/SelfCheck.swift` | 开发自检：设置 `PPB_SNAPSHOT_DIR` 时自动运行流程并保存窗口截图 | 默认不启用 |
 | `Resources/`、`scripts/` | Info.plist、en/zh-Hans 本地化；打包 `.app`、生成图标 | — |
 | `Tests/BackupCoreTests/` | 用临时模拟字节测试复制、跳过、冲突、清单、重叠路径、符号链接、元数据、取消；用模拟设备测试设备来源的复制、免重读、冲突、下载不完整/失败、取消与继续、路径清理 | 不访问私人照片或真实设备 |

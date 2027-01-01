@@ -16,6 +16,8 @@ enum PhotoBackupMCP {
     static let environment = ProcessInfo.processInfo.environment
     static let port = environment["AIAPP_TEST_PORT"].flatMap { UInt16($0) } ?? 47823
     static let bundleID = "io.github.jasonhuzhensheng.PhonePhotoBackup"
+    /// The app to talk to: the test build has its own identifier and must not reach the real app.
+    static var runningID: String { environment["AIAPP_TEST"] != nil ? Bundle.main.bundleIdentifier ?? bundleID : bundleID }
     /// Passed when the MCP launches the app, so the app does not jump in front of the user.
     static let launchedFlag = "--launched-by-mcp"
 
@@ -90,6 +92,15 @@ enum PhotoBackupMCP {
                 // 只复制不删，但会写备份位置、可能接着导入「照片」：保留先预览、带 confirm 才开始
                 meta: ["capability": "开始备份"],
                 run: startBackup),
+            McpTool(
+                name: "stop_backup",
+                description: """
+                停掉正在跑的备份或导入。不带 confirm 只说明会停什么，带 confirm: true 才停。\
+                已经存好的文件都留着，再备份时不会重复复制；停掉的备份不会自己接着跑，要用 start_backup 重新开始。
+                """,
+                properties: ["confirm": .boolean("true 才真正停；不给或 false 只预览")],
+                readOnly: false,
+                run: stopBackup),
         ]
     }
 
@@ -126,7 +137,7 @@ enum PhotoBackupMCP {
         out["saved_source_folder"] = defaults.string(forKey: "sourcePath") ?? "未设置"
         out["import_to_photos_after_backup"] = defaults.bool(forKey: "importToPhotos")
         out["auto_backup_when_phone_connected"] = defaults.bool(forKey: "autoStartOnConnect")
-        if appIsRunning, let live = McpKit.http(port: port, "/status", body: nil, timeout: 5) {
+        if let live = McpKit.http(port: port, "/status", body: nil, timeout: 5) {
             out["app"] = live
         } else {
             out["app"] = appIsRunning ? "运行中（本机接口没响应）" : "没在运行"
@@ -198,16 +209,24 @@ enum PhotoBackupMCP {
         return .json(reply)
     }
 
+    static func stopBackup(_ args: McpArgs) -> McpResult {
+        guard let reply = McpKit.http(port: port, "/stop", body: ["confirm": args.bool("confirm") ?? false], timeout: 10) else {
+            return .fail("「AI照片备份」App 没在运行，没有可停的备份。")
+        }
+        if let error = reply["error"] as? String { return .fail(error) }
+        return .json(reply)
+    }
+
     // MARK: Helpers
 
-    static var appIsRunning: Bool { !NSRunningApplication.runningApplications(withBundleIdentifier: bundleID).isEmpty }
+    static var appIsRunning: Bool { !NSRunningApplication.runningApplications(withBundleIdentifier: runningID).isEmpty }
 
     /// Like McpKit.request, but launches the app with `launchedFlag` so it stays in the background.
     static func request(_ path: String, body: [String: Any]?, timeout: Double) -> [String: Any]? {
         if let r = McpKit.http(port: port, path, body: body, timeout: timeout) { return r }
         let p = Process()
         p.executableURL = URL(fileURLWithPath: "/usr/bin/open")
-        p.arguments = ["-g", "-b", bundleID, "--args", launchedFlag]
+        p.arguments = ["-g", "-b", runningID, "--args", launchedFlag]
         try? p.run(); p.waitUntilExit()
         for _ in 0..<40 {
             Thread.sleep(forTimeInterval: 1)
@@ -353,6 +372,7 @@ final class LocalAPI {
         switch (method, path) {
         case ("GET", "/status"): return model.mcpStatus()
         case ("POST", "/backup"): return await model.mcpBackup(body)
+        case ("POST", "/stop"): return model.mcpStop(body)
         default: return ["error": "没有这个接口"]
         }
     }
@@ -375,6 +395,13 @@ extension BackupModel {
         }
     }
 
+    private var mcpTimeLeft: [String: Any] {
+        guard let timeLeft else { return ["time_left": "正在估算"] }
+        var out: [String: Any] = ["time_left_minutes": Int(timeLeft.seconds / 60), "estimated_finish": timeLeft.finishText]
+        if let speed = timeLeft.bytesPerSecond { out["speed"] = Self.bytes(Int64(speed)) + "/s" }
+        return out
+    }
+
     func mcpStatus() -> [String: Any] {
         var out: [String: Any] = ["phase": "\(phase)", "source": sourceDescription,
                                   "backup_location": destinationURL?.path ?? "none"]
@@ -389,11 +416,19 @@ extension BackupModel {
             return ["name": d.name, "state": state]
         }
         if phase == .backingUp, let plan {
-            out["progress"] = ["files_done": processedFiles, "files_total": plan.files.count,
+            var progress: [String: Any] = ["files_done": processedFiles, "files_total": plan.files.count,
                                "bytes_done": Self.bytes(processedBytes), "bytes_total": Self.bytes(plan.totalBytes),
-                               "percent": Int(fractionComplete * 100), "current_file": currentFile]
+                               "percent": Int(fractionComplete * 100), "current_file": currentFile,
+                               "continuing_interrupted": isResuming]
+            progress.merge(mcpTimeLeft) { $1 }
+            out["progress"] = progress
         }
-        if phase == .importing { out["import_progress"] = ["done": importDone, "total": importTotal] }
+        if phase == .importing {
+            out["import_progress"] = (["done": importDone, "total": importTotal] as [String: Any]).merging(mcpTimeLeft) { $1 }
+        }
+        if !unfinished.isEmpty, !isBusy {
+            out["unfinished_backups"] = unfinished.map { ["name": $0.name, "backup_location": $0.destination] }
+        }
         if let report {
             out["last_result"] = ["backup_folder": report.backupDirectory.path, "copied": report.copied,
                                   "unchanged": report.unchanged, "duplicates_skipped": report.duplicates,
@@ -410,6 +445,16 @@ extension BackupModel {
 
     /// Preview (scan) or start a backup on behalf of Claude. Never deletes anything and skips the
     /// review of large videos (which is only for deleting through Photos).
+    func mcpStop(_ body: [String: Any]) -> [String: Any] {
+        guard phase == .backingUp || phase == .importing else { return ["error": "现在没有在跑的备份或导入。"] }
+        let what = phase == .importing ? "导入" : "备份"
+        guard body["confirm"] as? Bool == true else {
+            return ["status": "正在\(what)，带 confirm: true 才会停。已经存好的文件会留着。", "files_done": processedFiles]
+        }
+        cancel()
+        return ["status": "已停止\(what)。已经存好的文件都留着，用 start_backup 可以接着备。"]
+    }
+
     func mcpBackup(_ body: [String: Any]) async -> [String: Any] {
         let confirm = body["confirm"] as? Bool ?? false
         guard !isBusy else { return ["error": "App 正忙（\(phase)），稍后再试；用 get_backup_status 看进度。"] }

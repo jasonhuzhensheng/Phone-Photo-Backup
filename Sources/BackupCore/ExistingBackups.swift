@@ -70,8 +70,7 @@ public final class ExistingBackups: @unchecked Sendable {
     @discardableResult
     private func addManifest(of base: String, name: String) -> Bool {
         let manifestPath = (base as NSString).appendingPathComponent(BackupEngine.manifestName)
-        guard let data = try? Data(contentsOf: URL(fileURLWithPath: manifestPath)),
-              let manifest = try? JSONDecoder().decode(Manifest.self, from: data) else { return false }
+        guard let manifest = try? Manifest.read(from: manifestPath) else { return false }
         folders.append(name)
         for versions in manifest.files.values {
             for version in versions {
@@ -187,7 +186,7 @@ extension BackupReport {
         case .copied:
             copied += 1
             bytesCopied += size
-        case .unchanged:
+        case .unchanged, .skipped:
             unchanged += 1
         case .duplicate:
             duplicates += 1

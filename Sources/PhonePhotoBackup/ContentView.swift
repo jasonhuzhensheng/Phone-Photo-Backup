@@ -391,7 +391,10 @@ private struct StatusPanel: View {
             Group {
                 switch model.phase {
                 case .idle:
-                    hint
+                    VStack(alignment: .leading, spacing: 12) {
+                        ForEach(model.unfinished) { UnfinishedRow(pending: $0) }
+                        hint
+                    }
                 case .scanning:
                     HStack(spacing: 10) {
                         ProgressView().controlSize(.small)
@@ -416,6 +419,7 @@ private struct StatusPanel: View {
                 case .finished:
                     VStack(alignment: .leading, spacing: 14) {
                         if let report = model.report { ReportSummary(report: report) }
+                        if model.resumedWithoutDeleting { DeletionSkippedNotice() }
                         if let deletion = model.deletionReport { DeletionSummary(result: deletion) }
                         if let result = model.importReport { ImportSummary(result: result) }
                         if model.autoStart, case .device = model.source {
@@ -449,11 +453,17 @@ private struct StatusPanel: View {
                     .monospacedDigit()
             }
             .font(.callout)
+            TimeLeftLine(paused: isPaused)
             Text(verbatim: model.currentFile)
                 .font(.caption)
                 .foregroundStyle(.secondary)
                 .lineLimit(1)
                 .truncationMode(.middle)
+            if model.isResuming {
+                Label("Continuing the interrupted backup. Files already saved are not copied again.", systemImage: "arrow.clockwise")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+            if model.resumedWithoutDeleting { DeletionSkippedNotice() }
             if case .device = model.source {
                 deviceNotice
             }
@@ -482,6 +492,7 @@ private struct StatusPanel: View {
                         .monospacedDigit()
                 }
                 .font(.callout)
+                TimeLeftLine(paused: false)
                 Text(verbatim: model.currentFile)
                     .font(.caption)
                     .foregroundStyle(.secondary)
@@ -489,6 +500,13 @@ private struct StatusPanel: View {
                     .truncationMode(.middle)
             }
         }
+    }
+
+    /// The phone is locked or unplugged, so nothing moves and no finish time can be given.
+    private var isPaused: Bool {
+        guard case .device = model.source else { return false }
+        if case .ready = model.sourceDevice?.state { return false }
+        return true
     }
 
     @ViewBuilder private var deviceNotice: some View {
@@ -507,6 +525,54 @@ private struct StatusPanel: View {
         } else {
             Label("Paused: the phone was disconnected. Reconnect and unlock it to continue.", systemImage: "cable.connector.slash")
                 .font(.caption).foregroundStyle(.orange)
+        }
+    }
+}
+
+/// Time left, finish time and speed below every progress bar.
+private struct TimeLeftLine: View {
+    @Environment(BackupModel.self) private var model
+    let paused: Bool
+
+    var body: some View {
+        HStack {
+            if let left = model.timeLeft {
+                if paused {
+                    Text("About \(left.durationText) left")
+                } else {
+                    Text("About \(left.durationText) left, done around \(left.finishText)")
+                    Spacer()
+                    if let speed = left.bytesPerSecond {
+                        Text("\(ByteCountFormatter.string(fromByteCount: Int64(speed), countStyle: .file))/s")
+                    }
+                }
+            } else {
+                Text("Estimating the time left…")
+            }
+        }
+        .font(.callout)
+        .monospacedDigit()
+        .foregroundStyle(.secondary)
+    }
+}
+
+private struct DeletionSkippedNotice: View {
+    var body: some View {
+        Label("The items you had chosen to delete were not deleted, because the backup was interrupted.", systemImage: "info.circle")
+            .font(.caption).foregroundStyle(.secondary)
+    }
+}
+
+private struct UnfinishedRow: View {
+    @Environment(BackupModel.self) private var model
+    let pending: PendingBackup
+
+    var body: some View {
+        HStack {
+            Label("The backup of \(pending.name) was interrupted. It continues by itself when the source and the backup drive are connected.",
+                  systemImage: "arrow.clockwise.circle")
+            Spacer()
+            Button("Don’t Continue") { model.forgetUnfinished(pending.id) }
         }
     }
 }

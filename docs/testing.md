@@ -25,6 +25,7 @@
 
 ## 测试版里测不到的
 
-- **测试版里不要调不带 `backup_location` 的 `get_backup_status` / `find_backed_up_photos` / `start_backup`**：`PhotoBackupMCP.defaults` 在 bundle id 不是正式值时会读正式版的偏好域，`start_backup` 还会连正式版端口 47823（沙箱挡住）。要改源码才能隔离
+- 测试版的接口（2026 年底起）用自己的设置、端口和包名，不会碰正式版（`PhotoBackupMCP.defaults`、`port`、`runningID`）。测试备份前先把测试版的 `destinationPath` 指到测试目录里。
+- 续传实测做法：测试目录里放几千个 1 MB 随机文件，经 `--mcp` 的 `start_backup` 开始，中途 `kill -9` 测试版再重开；拔盘用磁盘映像挂载、强制弹出、再挂上；手动停止用 `stop_backup`，重开后不应自动续。
 - 手机直连（插着的真手机测试版也会看到，测试时不要插）
 - 导入系统「照片」（不要在测试版里点，照片图库是真的）

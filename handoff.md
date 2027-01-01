@@ -1,12 +1,14 @@
 # 项目交接
 
-最后更新：2026-12-11
+最后更新：2027-01-01
 
 ## 当前状态
 
 Phone Photo Backup 是 macOS 原生应用（Swift 6 + SwiftUI，macOS 14+），支持英文与简体中文界面（默认跟随系统，可在应用菜单「语言」里切换），版本 2.10.0（已发布为 GitHub Release v2.10.0，即最新版）。可以通过 USB 直接从手机备份（ImageCaptureCore，iPhone/iPad 与 PTP 模式的安卓手机），也可以备份已导出的文件夹；可选在备份后导入 Mac「照片」，由 iCloud 照片同步到新手机；有接入即自动备份并导入的一键模式；备份手机前可列出最大视频和完全相同的重复项，备份后经「照片」删除到“最近删除”。备份规则与清单格式不变；应用本身不上传。手机直连（PR #2）、跨备份去重（PR #4）、一键导入、备份前检查、备份视频浏览、自动更新（PR #3）和界面语言切换（PR #5）都已合并到 `main`。GitHub 上已发布 v2.9.1 和 v2.10.0。还有“备份里的视频”窗口，按大小浏览备份中的视频并移到废纸篓。
 
 ## 已完成与验证
+
+- 剩余时间和断点续传（2027-01-01，2.11.0，分支 `feature/mcp`，见 D014）：备份和导入显示大约还要多久、几点完成、速度；应用或硬盘中途断开后，重开或重新接上会自动接着备，已存的不再读。`swift test` 64 项通过。测试版验证结果见工作日志。真机续传未验证。
 
 - 网关合规（2026-12-13）：McpKit.swift 换成最新版（读网关口令登记、直连兜底；本项目 Swift 6 严格并发，`LineReader` 加了 `@unchecked Sendable`），`--mcp` 启动时自动登记到网关（uses 为空）；三个工具 `_meta.capability` 写了「看备份状态」「找照片」「开始备份」，`start_backup` 保留先预览、带 confirm 才开始；菜单「接入 Claude（MCP）…」改为登记到网关（`McpKit.installGateway`）。已重新打包装到「应用程序」，`--mcp` 握手和 tools/list 实测正常。
 - MCP（2026-12-11，分支 `feature/mcp`，未发布新版本）：`PhonePhotoBackup --mcp`，MCP 名 `photobackup`，工具 `get_backup_status`、`find_backed_up_photos`、`start_backup`（见 D013）；应用菜单「接入 Claude（MCP）…」。同一分支也带上了点 Dock 图标在当前屏幕打开窗口（`ReopenHere.swift`）。验证：50 项测试通过（新增 `BackupIndexTests` 2 项）；按规范第 7 节实测：握手两行回复、stdout 无杂项；App 没开时调 `start_backup` 预览，约 4 秒在后台打开 App（没有抢前台）并返回预览，保存的来源设置未变；在临时备份位置上用 `confirm: true` 实际备份了 4 个模拟文件（3 张带 EXIF 的 JPEG + 1 段 ffmpeg 测试视频），状态工具返回进度结果，按日期和关键词查找都正确并返回照片和视频缩略图，日期格式错误返回错误；`--mcp` 运行时不出窗口、不影响正在运行的实例，点图标（`open -b`）复用唯一窗口并移到鼠标所在屏幕。已安装到「应用程序」，`claude mcp get photobackup` 显示 ✔ Connected，Claude 桌面版配置已写入（改前备份为 `claude_desktop_config.json.photobackup-backup`）。没有对真实手机测试 MCP 发起备份。同日加了命令行入口（`photobackup --tools`、`photobackup get_backup_status`、`photobackup start_backup …`，与 MCP 同一套工具，短命令已装到 `~/.local/bin`）：列出工具、查状态正常；`start_backup` 不带 `confirm=true` 只预览（App 在后台打开，备份位置没写入任何东西）；未知工具退出码 2、参数错误退出码 1；MCP 仍 ✔ Connected。还没建定时任务。
