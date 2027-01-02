@@ -6,6 +6,8 @@ struct Manifest: Codable {
     var schemaVersion: Int
     var sourceName: String
     var updatedAt: String?
+    /// Set when the last run was stopped before it got to every file.
+    var incomplete: Bool?
     var files: [String: [Version]]
 
     struct Version: Codable {
@@ -28,6 +30,7 @@ struct Manifest: Codable {
         case schemaVersion = "schema_version"
         case sourceName = "source_name"
         case updatedAt = "updated_at"
+        case incomplete
         case files
     }
 
@@ -36,6 +39,7 @@ struct Manifest: Codable {
         try container.encode(schemaVersion, forKey: .schemaVersion)
         try container.encode(sourceName, forKey: .sourceName)
         try container.encode(updatedAt, forKey: .updatedAt) // explicit null, like Python
+        try container.encodeIfPresent(incomplete, forKey: .incomplete)
         try container.encode(files, forKey: .files)
     }
 

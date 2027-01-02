@@ -79,6 +79,40 @@ import Testing
         #expect(counts?.new == 0 && counts?.known == 1)
     }
 
+    @Test func stoppedBackupsDoNotCountAndRenamedPhonesHaveOneRecord() throws {
+        let folder = try temporaryFolder()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        func backup(_ name: String, id: String, at date: String, incomplete: Bool? = nil) throws {
+            let url = folder.appendingPathComponent("\(name)_backup")
+            try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
+            try Data(id.utf8).write(to: url.appendingPathComponent(BackupEngine.deviceMarkerName))
+            var manifest = Manifest(schemaVersion: 1, sourceName: name, updatedAt: date, files: [:])
+            manifest.incomplete = incomplete
+            manifest.files["1.jpg"] = [.init(sha256: name, sizeBytes: 1, backupPath: "1.jpg", firstSeen: "", lastSeen: "")]
+            try JSONEncoder().encode(manifest).write(to: url.appendingPathComponent(BackupEngine.manifestName))
+        }
+        try backup("New", id: "a", at: "2027-01-02T08:00:00.000Z")
+        try backup("Old", id: "a", at: "2027-01-01T08:00:00.000Z")
+        try backup("Stopped", id: "b", at: "2027-01-01T08:00:00.000Z", incomplete: true)
+        #expect(PhoneRecords.discover(in: folder, skipping: []).map(\.name) == ["New"])
+    }
+
+    @Test func stoppingMarksTheManifestUntilTheNextFullRun() throws {
+        let folder = try temporaryFolder()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let source = folder.appendingPathComponent("phone"), destination = folder.appendingPathComponent("out")
+        for url in [source, destination] { try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true) }
+        try Data("x".utf8).write(to: source.appendingPathComponent("1.jpg"))
+        let plan = try BackupEngine.makePlan(source: source, destination: destination)
+        func incomplete() throws -> Bool? {
+            try Manifest.read(from: plan.backupDirectory.appendingPathComponent(BackupEngine.manifestName).path).incomplete
+        }
+        _ = try BackupEngine.run(plan, isCancelled: { true })
+        #expect(try incomplete() == true)
+        _ = try BackupEngine.run(plan)
+        #expect(try incomplete() == nil)
+    }
+
     private func temporaryFolder() throws -> URL {
         let url = FileManager.default.temporaryDirectory.appendingPathComponent("records-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)

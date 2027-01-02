@@ -155,6 +155,7 @@ extension BackupEngine {
         }
 
         manifest.updatedAt = Manifest.timestamp()
+        manifest.incomplete = report.cancelled ? true : nil
         do {
             try manifest.write(to: manifestPath)
         } catch {

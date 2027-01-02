@@ -133,6 +133,9 @@ final class BackupModel {
     private let isSelfCheck = SelfCheck.directory != nil
 
     private var task: Task<Void, Never>?
+    /// Looking for phones backed up earlier; nothing starts by itself until that is known.
+    private var discovery: Task<Void, Never>?
+    private var discoveryCount = 0
     private static let sourceKey = "sourcePath", destinationKey = "destinationPath", referencesKey = "referencePaths"
     /// Every phone backed up or imported so far, the latest first.
     private(set) var phones: [PhoneRecord] = []
@@ -164,6 +167,7 @@ final class BackupModel {
             NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.didMountNotification, object: nil,
                                                               queue: .main) { [weak self] _ in
                 MainActor.assumeIsolated {
+                    self?.findEarlierPhones()
                     self?.resumeUnfinished()
                     self?.resumeImports()
                 }
@@ -245,6 +249,13 @@ final class BackupModel {
     private func runAutomaticallyIfNeeded(_ id: String) {
         guard autoStart, !isSelfCheck, !isBusy, source == .device(id), destinationURL != nil,
               !autoRan.contains(id), startsByItself(id) else { return }
+        if let discovery {
+            Task {
+                await discovery.value
+                runAutomaticallyIfNeeded(id)
+            }
+            return
+        }
         autoRan.insert(id)
         scan()
         let scanning = task
@@ -335,7 +346,12 @@ final class BackupModel {
         guard !isSelfCheck, let destination = destinationURL else { return }
         phones = PhoneRecords.merge(phones, adding: PhoneRecords.load(from: destination))
         let skipping = Set(phones.map(\.id)).union(unfinished.compactMap(\.deviceID))
-        Task {
+        let previous = discovery
+        discoveryCount += 1
+        let number = discoveryCount
+        discovery = Task {
+            await previous?.value
+            defer { if number == discoveryCount { discovery = nil } }
             let found = await Task.detached(priority: .utility) { PhoneRecords.discover(in: destination, skipping: skipping) }.value
             let importing = Set(unfinishedImports.flatMap(\.folders))
             phones = PhoneRecords.merge(phones, adding: found.map { record in
@@ -349,6 +365,9 @@ final class BackupModel {
             for device in devices.devices where phone(device.id) != nil { updatePhone(device.id) { _ in } }
         }
     }
+
+    /// For MCP: until the phones backed up earlier are known.
+    func waitForEarlierPhones() async { await discovery?.value }
 
     private func noteBackup(_ id: String, plan: BackupPlan, report: BackupReport) async {
         let folder = report.backupDirectory

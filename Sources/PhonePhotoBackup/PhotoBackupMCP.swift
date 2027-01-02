@@ -517,6 +517,8 @@ extension BackupModel {
         }
 
         alertMessage = nil
+        await waitForEarlierPhones()
+        guard !isBusy else { return ["error": "App 正忙，稍后再试。"] }
         scan()
         let deadline = Date.now.addingTimeInterval(200)
         while phase == .scanning, Date.now < deadline { try? await Task.sleep(for: .milliseconds(200)) }

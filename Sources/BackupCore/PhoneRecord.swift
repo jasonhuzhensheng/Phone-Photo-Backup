@@ -121,10 +121,12 @@ public enum PhoneRecords {
     /// have one or whose backup is unfinished; an import counts only when nothing is left to add.
     public static func discover(in destination: URL, skipping: Set<String>) -> [PhoneRecord] {
         let ledger = try? ImportLedger.load(from: destination)
-        return PhotosImport.backupFolders(in: destination).compactMap { folder in
+        let found: [PhoneRecord] = PhotosImport.backupFolders(in: destination).compactMap { folder in
             guard let id = owner(ofBackup: folder), !skipping.contains(id),
                   let manifest = try? Manifest.read(from: folder.appendingPathComponent(BackupEngine.manifestName).path),
-                  let date = manifest.updatedAt.flatMap(BackupIndex.parseDate), !manifest.files.isEmpty else { return nil }
+                  let date = manifest.updatedAt.flatMap(BackupIndex.parseDate), !manifest.files.isEmpty,
+                  // Stopped or interrupted backups are not "backed up".
+                  manifest.incomplete != true, ProgressJournal.entries(in: folder.path).isEmpty else { return nil }
             var record = PhoneRecord(id: id, name: manifest.sourceName)
             let versions = manifest.files.values.compactMap(\.last)
             record.noteBackup(folder: folder.path, files: versions.count,
@@ -136,6 +138,10 @@ public enum PhoneRecords {
             }
             return record
         }
+        // A phone that was renamed has several backups: the latest one counts.
+        return Dictionary(grouping: found, by: \.id).values.compactMap { records in
+            records.max { ($0.backedUpAt ?? .distantPast) < ($1.backedUpAt ?? .distantPast) }
+        }.sorted { ($0.backedUpAt ?? .distantPast) < ($1.backedUpAt ?? .distantPast) }
     }
 
     /// How many items of a backup an import would still look at; nil when that cannot be read.
