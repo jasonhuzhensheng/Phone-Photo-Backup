@@ -12,7 +12,7 @@ OUT=$PWD/build/check
 # 自检会拍的图，少一张就算没过（加了新图要在这里加一个）
 SHOTS=(1-initial 2-scanned 3-finished 3b-progress 3c-backup-and-import 3d-import-only 3e-unstable-cable
        3f-file-breaks-connection 4-videos 4b-library-videos 4c-phones 4d-phone-done 4e-duplicates
-       4f-missing-file 4f-narrow 5-review)
+       4f-missing-file 4f-narrow 4g-usage 5-review)
 failed=0
 ok() { print "✓ $*" }
 bad() { print "✗ $*"; failed=1 }

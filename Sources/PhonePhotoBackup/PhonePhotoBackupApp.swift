@@ -58,6 +58,9 @@ struct PhonePhotoBackupApp: App {
                 OpenBackupVideosButton(title: "Browse Backup Videos…")
                     .environment(model)
                     .keyboardShortcut("v", modifiers: [.command, .shift])
+                OpenBackupUsageButton(title: "Backup Size and File Types…")
+                    .environment(model)
+                    .keyboardShortcut("u", modifiers: [.command, .shift])
                 OpenPhonesButton(title: "Phones Backed Up…")
                     .keyboardShortcut("p", modifiers: [.command, .shift])
                 OpenLibraryVideosButton(title: "Videos in Photos…")
@@ -78,6 +81,12 @@ struct PhonePhotoBackupApp: App {
                 .environment(model)
         }
         .defaultSize(width: 1100, height: 720)
+
+        Window("Backup Size and File Types", id: BackupUsageView.windowID) {
+            BackupUsageView()
+                .environment(model)
+        }
+        .defaultSize(width: 760, height: 680)
 
         Window("Videos in Photos", id: LibraryVideosView.windowID) {
             LibraryVideosView()

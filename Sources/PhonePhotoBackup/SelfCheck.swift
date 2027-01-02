@@ -16,7 +16,8 @@ enum SelfCheck {
     static func runIfRequested(model: BackupModel, openVideos: @escaping @MainActor () -> Void,
                                openLibrary: @escaping @MainActor () -> Void,
                                openDuplicates: @escaping @MainActor () -> Void,
-                               openPhones: @escaping @MainActor () -> Void) {
+                               openPhones: @escaping @MainActor () -> Void,
+                               openUsage: @escaping @MainActor () -> Void) {
         guard let directory else { return }
         let output = URL(fileURLWithPath: directory)
         if let count = UserDefaults.standard.string(forKey: "PPB_LOAD").flatMap(Int.init) {
@@ -46,6 +47,9 @@ enum SelfCheck {
             openVideos()
             try? await Task.sleep(for: .seconds(4))
             snapshot(output.appendingPathComponent("4-videos.png"), windowID: BackupVideosView.windowID)
+            openUsage()
+            try? await Task.sleep(for: .seconds(2))
+            snapshot(output.appendingPathComponent("4g-usage.png"), windowID: BackupUsageView.windowID)
             openLibrary()
             try? await Task.sleep(for: .seconds(2))
             snapshot(output.appendingPathComponent("4b-library-videos.png"), windowID: LibraryVideosView.windowID)

@@ -50,8 +50,8 @@ enum PhotoBackupMCP {
             McpTool(
                 name: "get_backup_status",
                 description: """
-                查看备份状态：备份位置、剩余空间、每个备份文件夹的文件数/大小/上次备份时间，保存的来源文件夹、\
-                是否备份后导入「照片」，备份或导入过的每部手机（型号、时间、数量、是否已完成）；App 正在运行时还返回当前进度和已连接的手机。只读，瞬间返回。
+                查看备份状态：备份位置、剩余空间、每个备份文件夹的文件数/大小/上次备份时间、各文件类型的数量和大小，保存的来源文件夹、\
+                是否备份后导入「照片」，备份或导入过的每部手机（型号、时间、数量、是否已完成）；App 正在运行时还返回当前进度和已连接的手机。只读，几秒内返回。
                 """,
                 properties: ["backup_location": .string("可选：备份位置文件夹的路径，默认用 App 里设置的")],
                 meta: ["capability": "看备份状态"],
@@ -140,6 +140,17 @@ enum PhotoBackupMCP {
                 out["backups"] = backups.map {
                     ["folder": $0.name, "files": $0.fileCount, "size": bytes($0.totalBytes),
                      "last_backup": $0.updatedAt.map(stamp) ?? "unknown"] as [String: Any]
+                }
+                if let usage = try? BackupUsage.scan(dest) {
+                    out["on_disk"] = usage.map { folder in
+                        ["folder": folder.name, "files": folder.count, "size": bytes(folder.bytes),
+                         "photos": folder.count(of: .photo), "videos": folder.count(of: .video),
+                         "stored_in_other_backups": folder.storedElsewhere,
+                         "types": folder.types.map {
+                             ["type": $0.name, "files": $0.count, "size": bytes($0.bytes)] as [String: Any]
+                         }] as [String: Any]
+                    }
+                    out["on_disk_total_size"] = bytes(usage.reduce(0) { $0 + $1.bytes })
                 }
                 out["total_files"] = backups.reduce(0) { $0 + $1.fileCount }
                 if let last = backups.compactMap(\.updatedAt).max() { out["last_backup"] = stamp(last) }

@@ -143,6 +143,7 @@ final class BackupVideoBrowser {
         selection.subtract(gone)
         videos.removeAll { gone.contains($0.id) }
         trashResult = (gone.count, bytes, errors)
+        if !gone.isEmpty { BackupUsageBrowser.shared.rescan() }
     }
 
     private func refresh() {

@@ -45,6 +45,8 @@ struct ContentView: View {
                 openWindow(id: DuplicatesView.windowID)
             } openPhones: {
                 openWindow(id: PhonesView.windowID)
+            } openUsage: {
+                openWindow(id: BackupUsageView.windowID)
             }
             updater.checkAutomaticallyIfDue()
         }
@@ -107,7 +109,8 @@ struct ContentView: View {
                     Divider().padding(.vertical, 8)
                     FolderRow(title: "Backup location", placeholder: "A separate folder or external drive",
                               systemImage: "externaldrive", url: model.destinationURL, disabled: model.isBusy,
-                              choose: model.chooseDestination, drop: model.setDestination)
+                              choose: model.chooseDestination, drop: model.setDestination,
+                              detail: AnyView(BackupUsageLine()))
                     Divider().padding(.vertical, 8)
                     ReferenceRow()
                 }
@@ -192,6 +195,7 @@ struct ContentView: View {
                         OpenDuplicatesButton()
                         OpenLibraryVideosButton()
                         OpenBackupVideosButton()
+                        OpenBackupUsageButton()
                         OpenPhonesButton()
                     }
                     .fixedSize()
@@ -200,6 +204,7 @@ struct ContentView: View {
                     OpenDuplicatesButton()
                     OpenLibraryVideosButton()
                     OpenBackupVideosButton()
+                    OpenBackupUsageButton()
                 }
                 Menu("Import into Photos") {
                     Button("Import This Phone Directly (No Backup)…") { model.importPhoneDirectly() }
@@ -397,6 +402,7 @@ private struct FolderRow: View {
     let disabled: Bool
     let choose: () -> Void
     let drop: (URL) -> Void
+    var detail: AnyView?
     @State private var targeted = false
 
     var body: some View {
@@ -419,6 +425,7 @@ private struct FolderRow: View {
                         .lineLimit(1)
                         .truncationMode(.middle)
                         .help(url.path)
+                    detail
                 } else {
                     Text(placeholder).font(.callout).foregroundStyle(.tertiary)
                 }
