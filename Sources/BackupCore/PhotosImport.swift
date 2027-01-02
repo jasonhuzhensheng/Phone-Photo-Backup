@@ -67,11 +67,20 @@ public struct ImportLedger: Codable, Sendable {
     /// Files handled by a direct import from a phone, by "device|path|size": the file's SHA-256,
     /// or "in-photos" when it was found in Photos without being read. Absent in older records.
     public var phoneFiles: [String: String]?
+    /// Videos the user deleted from Photos in the library list, so a backup or another phone that
+    /// still has them does not bring them back. Absent in older records.
+    public var deletedItems: [DeletedItem]?
+
+    public struct DeletedItem: Codable, Sendable, Hashable {
+        public let filename: String
+        public let date: Date
+    }
 
     enum CodingKeys: String, CodingKey {
         case schemaVersion = "schema_version"
         case files
         case phoneFiles = "phone_files"
+        case deletedItems = "deleted_items"
     }
 
     public init() {}
@@ -88,6 +97,13 @@ public struct ImportLedger: Codable, Sendable {
     /// Records files the user deleted from Photos, so a later import does not bring them back.
     public mutating func markDeleted(_ sha256: String) {
         files[sha256] = Entry(assetID: nil, importedAt: Manifest.timestamp(), how: "deleted")
+    }
+
+    /// Items without a date cannot be recognized again and are left out.
+    public mutating func markDeleted(_ items: [(filename: String, date: Date?)]) {
+        deletedItems = (deletedItems ?? []) + items.compactMap { item in
+            item.date.map { DeletedItem(filename: item.filename, date: $0) }
+        }
     }
 
     public static func load(from destination: URL) throws -> ImportLedger {
@@ -118,6 +134,12 @@ public enum PhotosImport {
         "raw", "cr2", "cr3", "nef", "arw", "orf", "rw2", "raf",
     ]
     static let videoExtensions: Set<String> = ["mov", "mp4", "m4v", "3gp", "avi", "mts", "m2ts"]
+
+    /// "IMG_1234.HEIC" for "IMG_E1234.HEIC", the name iPhones give the edited copy; nil for others.
+    public static func originalName(ofEdited filename: String) -> String? {
+        guard filename.uppercased().hasPrefix("IMG_E"), filename.dropFirst(5).first?.isNumber == true else { return nil }
+        return String(filename.prefix(4)) + String(filename.dropFirst(5))
+    }
 
     public static func isMedia(_ name: String) -> Bool {
         let ext = (name as NSString).pathExtension.lowercased()

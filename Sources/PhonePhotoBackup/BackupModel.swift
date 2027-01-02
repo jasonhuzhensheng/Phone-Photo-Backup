@@ -6,7 +6,7 @@ import Observation
 @MainActor @Observable
 final class BackupModel {
     enum Phase: Equatable {
-        case idle, scanning, ready, backingUp, deleting, importing, finished
+        case idle, scanning, ready, backingUp, deleting, finished
     }
 
     struct DeletionReport {
@@ -34,6 +34,21 @@ final class BackupModel {
         var cancelled = false
     }
 
+    /// Work for the import lane, which runs next to scanning and backing up.
+    struct ImportJob: Identifiable {
+        enum Work {
+            case backups(folders: [URL], destination: URL)
+            case phone(id: String, excluding: [String: String])
+        }
+        let id = UUID()
+        var name: String
+        var work: Work
+        var confirm: Bool
+        /// What was moved to Recently Deleted right before, shown with the result.
+        var deletion: DeletionReport?
+        var readsPhone: Bool { if case .phone = work { true } else { false } }
+    }
+
     /// Where files are read from: a folder on this Mac, or a phone connected over USB.
     enum Source: Equatable {
         case folder(URL)
@@ -49,10 +64,9 @@ final class BackupModel {
     private(set) var processedBytes: Int64 = 0
     private(set) var currentFile = ""
     private(set) var report: BackupReport?
-    /// Time left for the running backup or import; nil until there is a speed to go by.
+    @ObservationIgnored private var backupClock = WorkClock()
+    /// Time left for the running backup; nil until there is a speed to go by.
     private(set) var timeLeft: TimeLeft?
-    @ObservationIgnored private var estimator: TimeEstimator?
-    @ObservationIgnored private var timeLeftUpdated = Date.distantPast
     /// Backups that were interrupted and go on when their phone (or folder) and drive are there.
     private(set) var unfinished: [PendingBackup] = []
     /// The running (or just finished) backup continues an interrupted one.
@@ -78,7 +92,19 @@ final class BackupModel {
         didSet { UserDefaults.standard.set(reviewBeforeBackup, forKey: Self.reviewKey) }
     }
 
-    // Importing into Photos
+    // Importing into Photos. This lane has its own task, queue and progress: phones can be
+    // plugged in, scanned and backed up while it runs.
+    private(set) var currentImport: ImportJob?
+    private(set) var importQueue: [ImportJob] = []
+    /// Imports that go on after a restart or when the backup drive is back.
+    private(set) var unfinishedImports: [PendingImport] = []
+    private(set) var importFile = ""
+    private(set) var importTimeLeft: TimeLeft?
+    @ObservationIgnored private var importClock = WorkClock()
+    @ObservationIgnored private var importTask: Task<Void, Never>?
+    /// Deletions noted in the import record while an import holds its own copy of that record.
+    @ObservationIgnored private var deletedMeanwhile: [(ImportLedger) -> ImportLedger] = []
+    private(set) var importDeletion: DeletionReport?
     private(set) var importStage = ImportStage.preparing
     private(set) var importDone = 0
     private(set) var importTotal = 0
@@ -101,6 +127,8 @@ final class BackupModel {
     }
     /// Phones already handled automatically since the app started.
     @ObservationIgnored private var autoRan: Set<String> = []
+    /// Phones plugged in while the app was busy.
+    @ObservationIgnored private var waitingPhones: Set<String> = []
     /// The developer self-check must never touch a real phone or the Photos library.
     private let isSelfCheck = SelfCheck.directory != nil
 
@@ -121,13 +149,21 @@ final class BackupModel {
         devices.onDeviceRemoved = { [weak self] id in self?.deviceDisconnected(id) }
         if !isSelfCheck {
             unfinished = PendingBackup.load()
+            unfinishedImports = PendingImport.load()
+            queueImportsOfEarlierVersion()
             devices.start()
             // The drive may be plugged in (again) later than the phone.
             NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.didMountNotification, object: nil,
                                                               queue: .main) { [weak self] _ in
-                MainActor.assumeIsolated { self?.resumeUnfinished() }
+                MainActor.assumeIsolated {
+                    self?.resumeUnfinished()
+                    self?.resumeImports()
+                }
             }
-            Task { self.resumeUnfinished() }
+            Task {
+                self.resumeUnfinished()
+                self.resumeImports()
+            }
         }
     }
 
@@ -139,20 +175,26 @@ final class BackupModel {
         if case .device(let id) = source { devices.device(id) } else { nil }
     }
 
-    var isBusy: Bool { phase == .scanning || phase == .backingUp || phase == .deleting || phase == .importing }
-    var canScan: Bool { !isBusy && source != nil && destinationURL != nil }
-    var canImport: Bool { !isBusy && destinationURL != nil }
+    /// Scanning, backing up or deleting: the source cannot be changed. An import does not count.
+    var isBusy: Bool { phase == .scanning || phase == .backingUp || phase == .deleting }
+    var isImporting: Bool { currentImport != nil }
+    /// Anything running at all: quitting, updating and deleting files wait for it.
+    var isWorking: Bool { isBusy || isImporting }
+    var canScan: Bool {
+        if case .device(let id) = source, importReadsPhone(id) { return false }
+        return !isBusy && source != nil && destinationURL != nil
+    }
+    var canImport: Bool { !isImporting && destinationURL != nil }
     private var importsAfterBackup: Bool { importToPhotos && !isSelfCheck }
     var canStart: Bool { !isBusy && plan != nil && phase == .ready }
 
     var fractionComplete: Double {
-        if phase == .importing {
-            return importTotal > 0 ? Double(importDone) / Double(importTotal) : 0
-        }
         guard let plan else { return 0 }
         if plan.totalBytes > 0 { return min(1, Double(processedBytes) / Double(plan.totalBytes)) }
         return plan.files.isEmpty ? 1 : Double(processedFiles) / Double(plan.files.count)
     }
+
+    var importFraction: Double { importTotal > 0 ? Double(importDone) / Double(importTotal) : 0 }
 
     // MARK: Folder selection
 
@@ -173,10 +215,23 @@ final class BackupModel {
     /// A phone that is plugged in while the app is idle becomes the source. In automatic mode it
     /// is then scanned, backed up and (if chosen) imported into Photos right away.
     private func deviceConnected(_ id: String) {
-        guard !isBusy else { return }
+        guard !isBusy else { return waitForTurn(id) }
         if resumeUnfinished() { return }
-        if sourceDevice == nil || autoStart { setSourceDevice(id) }
+        if sourceDevice == nil || autoStart || phase == .finished { setSourceDevice(id) }
         runAutomaticallyIfNeeded(id)
+    }
+
+    /// A phone plugged in while another one is being handled gets its turn afterwards.
+    private func waitForTurn(_ id: String) {
+        guard autoStart, source != .device(id), waitingPhones.insert(id).inserted else { return }
+        Task {
+            while isBusy {
+                await task?.value
+                try? await Task.sleep(for: .seconds(1))
+            }
+            waitingPhones.remove(id)
+            if devices.device(id) != nil { deviceConnected(id) }
+        }
     }
 
     private func runAutomaticallyIfNeeded(_ id: String) {
@@ -257,7 +312,8 @@ final class BackupModel {
     private func deviceDisconnected(_ id: String) {
         guard source == .device(id) else { return }
         // A running backup waits for the phone to come back (see DeviceBrowser.download).
-        if phase == .backingUp { return }
+        // An import is a lane of its own and is not touched here.
+        if phase == .backingUp || phase == .deleting { return }
         if phase == .scanning {
             task?.cancel()
             alertMessage = DeviceBrowser.DeviceError.disconnected.localizedDescription
@@ -321,7 +377,6 @@ final class BackupModel {
     private func invalidatePlan() {
         plan = nil
         report = nil
-        importReport = nil
         deletionReport = nil
         clearResumeState()
         phase = .idle
@@ -332,7 +387,7 @@ final class BackupModel {
         resumedWithoutDeleting = false
         excludedPaths = []
         timeLeft = nil
-        estimator = nil
+        backupClock = WorkClock()
     }
 
     // MARK: Actions
@@ -344,7 +399,6 @@ final class BackupModel {
             .volumeAvailableCapacityForImportantUsage
         plan = nil
         report = nil
-        importReport = nil
         deletionReport = nil
         clearResumeState()
         phase = .scanning
@@ -428,10 +482,9 @@ final class BackupModel {
         processedBytes = 0
         currentFile = ""
         report = nil
-        importReport = nil
         deletionReport = nil
         timeLeft = nil
-        estimator = nil
+        backupClock = WorkClock()
         rememberUnfinished(plan)
         let unfinishedID = currentUnfinishedID
 
@@ -444,7 +497,8 @@ final class BackupModel {
 
             let toRead = await Task.detached(priority: .userInitiated) { BackupEngine.filesToRead(plan) }.value
             let rateKey = plan.deviceID == nil ? "backupRate.folder" : "backupRate.device"
-            self.startEstimate(files: toRead.count, bytes: toRead.reduce(0) { $0 + $1.size }, rateKey: rateKey)
+            self.backupClock.start(files: toRead.count, bytes: toRead.reduce(0) { $0 + $1.size }, rateKey: rateKey)
+            self.timeLeft = self.backupClock.timeLeft
             let progress: BackupProgress = { index, _, file, outcome in
                 let now = Date.now
                 Task { @MainActor in self.recordProgress(index: index, file: file, outcome: outcome, at: now) }
@@ -469,7 +523,8 @@ final class BackupModel {
                 worker.cancel()
             }
             await Task.yield() // let queued progress updates land first
-            self.endEstimate(rateKey: rateKey)
+            self.backupClock.end(save: !self.isSelfCheck)
+            self.timeLeft = nil
             switch result {
             case .success(let report):
                 self.report = report
@@ -481,18 +536,15 @@ final class BackupModel {
                                                backupDirectory: report.backupDirectory, destination: destination)
                 }
                 self.pendingDeletion = nil
-                if report.cancelled, let unfinishedID { self.forgetUnfinished(unfinishedID) }
-                // From here on only the import can be interrupted; the deletion has been dealt with.
-                if let i = self.unfinished.firstIndex(where: { $0.id == unfinishedID }), self.unfinished[i].hadDeletion {
-                    self.unfinished[i].hadDeletion = false
-                    PendingBackup.save(self.unfinished)
+                // The import reads the backup, not the phone: it goes on by itself in its own lane,
+                // and the next phone can be backed up meanwhile.
+                if self.importsAfterBackup, !report.cancelled {
+                    let folder = report.backupDirectory
+                    self.addImport(ImportJob(name: plan.sourceName, work: .backups(
+                        folders: [folder], destination: folder.deletingLastPathComponent()), confirm: false))
                 }
-                if self.importsAfterBackup, !report.cancelled, let destination = self.destinationURL {
-                    await self.performImport(folders: [report.backupDirectory], destination: destination, confirm: false)
-                } else {
-                    self.phase = .finished
-                    self.announceFinished()
-                }
+                self.phase = .finished
+                self.announceFinished()
                 if let unfinishedID { self.forgetUnfinished(unfinishedID) }
             case .failure(let error):
                 self.pendingDeletion = nil
@@ -579,10 +631,10 @@ final class BackupModel {
                 // Keep a later import from putting backed-up copies back into Photos.
                 if let destination, let backupDirectory {
                     var ledger = try ImportLedger.load(from: destination)
-                    for sha in PhoneReview.backupHashes(of: matched, in: backupDirectory).values {
-                        ledger.markDeleted(sha)
-                    }
+                    let hashes = Array(PhoneReview.backupHashes(of: matched, in: backupDirectory).values)
+                    hashes.forEach { ledger.markDeleted($0) }
                     try ledger.write(to: destination)
+                    noteDeletion { var l = $0; hashes.forEach { l.markDeleted($0) }; return l }
                 }
             }
         } catch {
@@ -602,13 +654,12 @@ final class BackupModel {
             alertMessage = String(localized: "There are no backups in the backup location yet.")
             return
         }
-        report = nil
-        task = Task { await performImport(folders: folders, destination: destination, confirm: true) }
+        addImport(ImportJob(name: destination.lastPathComponent, work: .backups(folders: folders, destination: destination), confirm: true))
     }
 
     /// True when the source is a phone and nothing else is running.
     var canImportPhone: Bool {
-        guard !isBusy, !isSelfCheck, case .device = source else { return false }
+        guard !isBusy, !isSelfCheck, case .device(let id) = source, !importReadsPhone(id) else { return false }
         return true
     }
 
@@ -617,21 +668,18 @@ final class BackupModel {
     /// deleted before importing.
     func importPhoneDirectly() {
         guard canImportPhone, case .device(let id) = source else { return }
-        report = nil
-        deletionReport = nil
         guard reviewBeforeBackup, !isSelfCheck else {
-            task = Task { await performDirectImport(deviceID: id) }
+            addImport(phoneImport(id, confirm: true))
             return
         }
         let previous = phase
-        phase = .importing
-        importStage = .preparing
-        importReport = nil
+        phase = .scanning
         task = Task {
             do {
                 try await devices.waitUntilReady(id)
                 _ = try devices.catalog(of: id)
                 phase = previous
+                try Task.checkCancellation()
                 let session = ReviewSession(deviceID: id, purpose: .directImport)
                 review = session
                 session.start(devices: devices)
@@ -647,7 +695,7 @@ final class BackupModel {
         guard let review, review.purpose == .directImport else { return }
         review.cancel()
         self.review = nil
-        task = Task { await performDirectImport(deviceID: review.deviceID, confirm: false) }
+        addImport(phoneImport(review.deviceID))
     }
 
     /// "Delete first, then import": moves the selected items to Recently Deleted in Photos (those
@@ -668,9 +716,142 @@ final class BackupModel {
             let excluded = Dictionary(uniqueKeysWithValues: items.map {
                 ($0.relativePath, deleted.contains($0.relativePath) ? ImportLedger.deletedInReview : ImportLedger.skippedInReview)
             })
-            self.task = Task { await self.performDirectImport(deviceID: review.deviceID, excluding: excluded, confirm: false) }
-            self.deletionReport = result // shown with the import result
+            self.addImport(self.phoneImport(review.deviceID, excluding: excluded, deletion: result))
         }
+    }
+
+    private func phoneImport(_ id: String, excluding: [String: String] = [:], confirm: Bool = false,
+                             deletion: DeletionReport? = nil) -> ImportJob {
+        ImportJob(name: devices.device(id)?.name ?? "", work: .phone(id: id, excluding: excluding),
+                  confirm: confirm, deletion: deletion)
+    }
+
+    /// A direct import is reading this phone, or is about to: no backup of it at the same time.
+    private func importReadsPhone(_ id: String) -> Bool {
+        ([currentImport].compactMap { $0 } + importQueue).contains {
+            if case .phone(let phone, _) = $0.work { phone == id } else { false }
+        }
+    }
+
+    // MARK: Import lane
+
+    /// Starts an import, or lines it up behind the running one. Backups and scans are not affected.
+    private func addImport(_ job: ImportJob) {
+        if case .backups(let folders, let destination) = job.work {
+            if importQueue.contains(where: {
+                if case .backups(folders, destination) = $0.work { true } else { false }
+            }) { return }
+            if !job.confirm { rememberImport(job) }
+        }
+        importQueue.append(job)
+        runImports()
+    }
+
+    private func runImports() {
+        guard currentImport == nil, !importQueue.isEmpty else { return }
+        let job = importQueue.removeFirst()
+        currentImport = job
+        importTask = Task {
+            let activity = ProcessInfo.processInfo.beginActivity(
+                options: [.userInitiated, .idleSystemSleepDisabled], reason: "Importing into Photos")
+            defer { ProcessInfo.processInfo.endActivity(activity) }
+            deletedMeanwhile = []
+            importDeletion = job.deletion
+            let done: Bool
+            switch job.work {
+            case .backups(let folders, let destination):
+                done = await performImport(job, folders: folders, destination: destination)
+            case .phone(let id, let excluding):
+                await performDirectImport(deviceID: id, excluding: excluding, confirm: job.confirm)
+                done = true
+            }
+            if done { forgetImport(of: job) }
+            importTimeLeft = nil
+            importFile = ""
+            currentImport = nil
+            importTask = nil
+            runImports()
+        }
+    }
+
+    /// Stops the running import and the ones behind it. Stopped imports do not start by themselves.
+    func stopImport() {
+        let waiting = importQueue
+        importQueue = []
+        waiting.forEach { forgetImport(of: $0) }
+        if let currentImport { forgetImport(of: currentImport) }
+        if confirmingImport { answerImport(false) }
+        importTask?.cancel()
+    }
+
+    private func rememberImport(_ job: ImportJob) {
+        guard !isSelfCheck, case .backups(let folders, let destination) = job.work else { return }
+        let pending = PendingImport(name: job.name, folders: folders.map(\.path), destination: destination.path)
+        guard !unfinishedImports.contains(where: { $0.id == pending.id }) else { return }
+        unfinishedImports.append(pending)
+        PendingImport.save(unfinishedImports)
+    }
+
+    private func forgetImport(of job: ImportJob) {
+        guard case .backups(let folders, _) = job.work else { return }
+        // Another run of the same backup may be waiting behind this one.
+        guard !importQueue.contains(where: {
+            if case .backups(folders, _) = $0.work { true } else { false }
+        }) else { return }
+        forgetImport(PendingImport.id(of: folders.map(\.path)))
+    }
+
+    func forgetImport(_ id: String) {
+        guard unfinishedImports.contains(where: { $0.id == id }) else { return }
+        unfinishedImports.removeAll { $0.id == id }
+        PendingImport.save(unfinishedImports)
+    }
+
+    /// Continues interrupted imports whose backup drive is there. The phone is not needed.
+    private func resumeImports() {
+        guard !isSelfCheck else { return }
+        for pending in unfinishedImports {
+            let folders = pending.folders.compactMap(Self.existingFolder)
+            guard let destination = Self.existingFolder(pending.destination), folders.count == pending.folders.count,
+                  !isRunningOrQueued(pending)
+            else { continue }
+            addImport(ImportJob(name: pending.name, work: .backups(folders: folders, destination: destination), confirm: false))
+        }
+    }
+
+    func isRunningOrQueued(_ pending: PendingImport) -> Bool {
+        ([currentImport].compactMap { $0 } + importQueue).contains { isSame($0, pending) }
+    }
+
+    private func isSame(_ job: ImportJob, _ pending: PendingImport) -> Bool {
+        if case .backups(let folders, _) = job.work { PendingImport.id(of: folders.map(\.path)) == pending.id } else { false }
+    }
+
+    /// Up to 2.11 an interrupted import was remembered as its backup and needed the phone again.
+    private func queueImportsOfEarlierVersion() {
+        let key = "importLaneMigrated"
+        guard !UserDefaults.standard.bool(forKey: key) else { return }
+        UserDefaults.standard.set(true, forKey: key)
+        guard importToPhotos else { return }
+        for pending in unfinished where !pending.hadDeletion {
+            let destination = URL(fileURLWithPath: pending.destination, isDirectory: true)
+            for folder in PhotosImport.backupFolders(in: destination)
+            where folder.lastPathComponent == BackupEngine.safeFolderName(pending.name) + "_backup" {
+                rememberImport(ImportJob(name: pending.name, work: .backups(folders: [folder], destination: destination), confirm: false))
+            }
+        }
+    }
+
+    /// Something was deleted from Photos and written to the import record. The running import
+    /// writes its own copy of that record later and must not lose the note.
+    func noteDeletion(_ change: @escaping (ImportLedger) -> ImportLedger) {
+        if isImporting { deletedMeanwhile.append(change) }
+    }
+
+    private func writeRecord(_ ledger: inout ImportLedger, to folder: URL) throws {
+        for change in deletedMeanwhile { ledger = change(ledger) }
+        deletedMeanwhile = []
+        try ledger.write(to: folder)
     }
 
     /// Where the import record is kept: the backup location when one is chosen (shared with
@@ -695,12 +876,11 @@ final class BackupModel {
     ///    import record.
     /// `excluding` maps phone paths chosen in the review to their import-record value; those items
     /// (a Live Photo when either half is chosen) are recorded and not imported.
-    private func performDirectImport(deviceID id: String, excluding: [String: String] = [:], confirm: Bool = true) async {
-        phase = .importing
+    private func performDirectImport(deviceID id: String, excluding: [String: String], confirm: Bool) async {
         importStage = .preparing
         importDone = 0
         importTotal = 0
-        currentFile = ""
+        importFile = ""
         importReport = nil
         var result = ImportReport()
         let staging = FileManager.default.temporaryDirectory
@@ -723,37 +903,69 @@ final class BackupModel {
 
             if !todo.isEmpty {
                 if confirm, !(await askToImport(count: todo.count, bytes: todo.reduce(0) { $0 + $1.size })) {
-                    phase = .idle
                     return
                 }
                 importStage = .checkingLibrary
                 let library = await Task.detached(priority: .userInitiated) { PhotoLibraryImporter.libraryLookup() }.value
+                ledger.deletedItems?.forEach { library.add(filename: $0.filename, date: $0.date) }
                 importStage = .importing
                 importTotal = todo.count
-                startEstimate(files: todo.count, bytes: todo.reduce(0) { $0 + $1.size }, rateKey: "importRate.device", overhead: Self.importOverhead)
-                defer { endEstimate(rateKey: "importRate.device") }
+                startImportClock(files: todo.count, bytes: todo.reduce(0) { $0 + $1.size }, rateKey: "importRate2.device")
+                defer { importClock.end(save: true) }
                 try FileManager.default.createDirectory(at: staging, withIntermediateDirectories: true)
                 var seen: Set<String> = []
+
+                typealias Waiting = (phone: PhoneImportItem, item: ImportItem, hashes: [String: String], files: [URL])
+                var batch = ImportBatch<Waiting>()
+                var written = Date.now
+                /// Adds what is waiting; the temporary copies go once Photos has them.
+                func flush() async {
+                    let waiting = batch.take()
+                    guard !waiting.isEmpty else { return }
+                    for (entry, outcome) in zip(waiting, await PhotoLibraryImporter.add(waiting.map(\.item))) {
+                        switch outcome {
+                        case .success(let assetID):
+                            ledger.record(entry.item, assetID: assetID, existing: false)
+                            ledger.recordPhone(entry.phone, deviceID: id, sha256: entry.hashes)
+                            library.add(filename: entry.item.primary.filename, date: entry.phone.primary.date, id: assetID)
+                            seen.formUnion(entry.item.files.map(\.sha256))
+                            result.imported += 1
+                        case .failure(let error):
+                            result.errors.append("\(entry.phone.primary.relativePath): \(error.localizedDescription)")
+                        }
+                        entry.files.forEach { try? FileManager.default.removeItem(at: $0) }
+                    }
+                    recordImport(size: waiting.reduce(0) { $0 + $1.phone.size }, files: waiting.count)
+                }
 
                 for item in todo {
                     if Task.isCancelled {
                         result.cancelled = true
                         break
                     }
-                    currentFile = item.primary.filename
-                    let handledBefore = result.alreadyInPhotos
-                    defer {
-                        importDone += 1
-                        recordImport(size: item.size, skipped: result.alreadyInPhotos > handledBefore)
-                        if importDone % 25 == 0 { try? ledger.write(to: recordFolder) }
+                    importFile = item.primary.filename
+                    if Date.now.timeIntervalSince(written) >= Self.ledgerInterval {
+                        await flush()
+                        try? writeRecord(&ledger, to: recordFolder)
+                        written = .now
                     }
-                    if library.contains(filename: item.primary.filename, date: item.primary.date) {
+                    // The same name may be the same picture in another folder: settle it first.
+                    if batch.mayRepeat(filename: item.primary.filename) { await flush() }
+                    if library.contains(filename: item.primary.filename, date: item.primary.date)
+                        || PhotoLibraryImporter.hasEdit(filename: item.primary.filename, date: item.primary.date) {
                         ledger.recordPhone(item, deviceID: id, sha256: [:])
                         result.alreadyInPhotos += 1
+                        recordImport(size: item.size)
                         continue
                     }
                     var downloaded: [URL] = []
-                    defer { downloaded.forEach { try? FileManager.default.removeItem(at: $0) } }
+                    var waiting = false
+                    defer {
+                        if !waiting {
+                            downloaded.forEach { try? FileManager.default.removeItem(at: $0) }
+                            recordImport(size: item.size)
+                        }
+                    }
                     do {
                         var files: [String: ImportFile] = [:]
                         var hashes: [String: String] = [:]
@@ -767,6 +979,7 @@ final class BackupModel {
                         let importItem = ImportItem(photo: item.photo.flatMap { files[$0.relativePath] },
                                                     video: item.video.flatMap { files[$0.relativePath] })
                         let shas = importItem.files.map(\.sha256)
+                        if batch.mayRepeat(sha256: shas) { await flush() }
                         if shas.allSatisfy({ seen.contains($0) }) {
                             result.duplicates += 1
                         } else if shas.allSatisfy(ledger.contains) {
@@ -776,10 +989,11 @@ final class BackupModel {
                             ledger.record(importItem, assetID: nil, existing: true)
                             result.alreadyInPhotos += 1
                         } else {
-                            let assetID = try await PhotoLibraryImporter.add(importItem)
-                            ledger.record(importItem, assetID: assetID, existing: false)
-                            library.add(filename: importItem.primary.filename, date: item.primary.date, id: assetID)
-                            result.imported += 1
+                            waiting = true
+                            batch.append((item, importItem, hashes, downloaded), filename: importItem.primary.filename,
+                                         sha256: shas, size: importItem.size)
+                            if batch.isFull { await flush() }
+                            continue
                         }
                         seen.formUnion(shas)
                         ledger.recordPhone(item, deviceID: id, sha256: hashes)
@@ -790,19 +1004,18 @@ final class BackupModel {
                         result.errors.append("\(item.primary.relativePath): \(error.localizedDescription)")
                     }
                 }
+                await flush()
             }
             do {
-                try ledger.write(to: recordFolder)
+                try writeRecord(&ledger, to: recordFolder)
             } catch {
                 result.errors.append(String(localized: "The import record could not be saved: \(error.localizedDescription)"))
             }
             importReport = result
             ErrorReport.noteFileErrors("从手机导入照片图库", result.errors, total: result.imported + result.alreadyInPhotos + result.errors.count)
-            phase = .finished
             announceFinished()
         } catch {
             importReport = result
-            phase = .idle
             if !(error is CancellationError) { alertMessage = error.localizedDescription }
             ErrorReport.note("从手机导入照片图库", error)
         }
@@ -824,14 +1037,14 @@ final class BackupModel {
 
     /// Adds the photos and videos in `folders` that are not in Photos yet. Identical files in
     /// several backups are added once; files already imported (recorded in the ledger) or already
-    /// in the library (same name and capture time) are skipped.
-    private func performImport(folders: [URL], destination: URL, confirm: Bool) async {
-        guard !isSelfCheck else { phase = .finished; return }
-        phase = .importing
+    /// in the library (same name and capture time) are skipped. False when the backup drive went
+    /// away: the import then goes on when it is back.
+    private func performImport(_ job: ImportJob, folders: [URL], destination: URL) async -> Bool {
+        guard !isSelfCheck else { return true }
         importStage = .preparing
         importDone = 0
         importTotal = 0
-        currentFile = ""
+        importFile = ""
         importReport = nil
         var result = ImportReport()
         do {
@@ -845,56 +1058,73 @@ final class BackupModel {
             result.previouslyImported = plan.previouslyImportedFiles
 
             if !plan.items.isEmpty {
-                if confirm, !(await askToImport(count: plan.items.count, bytes: plan.totalBytes)) {
-                    phase = report == nil ? .idle : .finished
-                    return
-                }
+                if job.confirm, !(await askToImport(count: plan.items.count, bytes: plan.totalBytes)) { return true }
+                if job.confirm, !Task.isCancelled { rememberImport(job) }
                 importStage = .checkingLibrary
                 let index = await Task.detached(priority: .userInitiated) { PhotoLibraryImporter.libraryLookup() }.value
+                ledger.deletedItems?.forEach { index.add(filename: $0.filename, date: $0.date) }
                 importStage = .importing
                 importTotal = plan.items.count
-                startEstimate(files: plan.items.count, bytes: plan.totalBytes, rateKey: "importRate.backup", overhead: Self.importOverhead)
-                defer { endEstimate(rateKey: "importRate.backup") }
+                startImportClock(files: plan.items.count, bytes: plan.totalBytes, rateKey: "importRate2.backup")
+                defer { importClock.end(save: true) }
+
+                var batch = ImportBatch<ImportItem>()
+                var written = Date.now
+                func flush() async {
+                    let items = batch.take()
+                    guard !items.isEmpty else { return }
+                    for (item, outcome) in zip(items, await PhotoLibraryImporter.add(items)) {
+                        switch outcome {
+                        case .success(let id):
+                            ledger.record(item, assetID: id, existing: false)
+                            result.imported += 1
+                        case .failure(let error):
+                            result.errors.append("\(item.primary.url.path): \(error.localizedDescription)")
+                        }
+                    }
+                    recordImport(size: items.reduce(0) { $0 + $1.size }, files: items.count)
+                }
 
                 for item in plan.items {
                     if Task.isCancelled {
                         result.cancelled = true
                         break
                     }
-                    currentFile = item.primary.filename
-                    let handledBefore = result.alreadyInPhotos
+                    guard FileManager.default.fileExists(atPath: destination.path) else { throw BackupError(.destinationGone) }
+                    importFile = item.primary.filename
                     let date = await PhotoLibraryImporter.captureDate(of: item.primary.url)
-                    if index.contains(filename: item.primary.filename, date: date) {
+                    if index.contains(filename: item.primary.filename, date: date)
+                        || PhotoLibraryImporter.hasEdit(filename: item.primary.filename, date: date) {
                         ledger.record(item, assetID: nil, existing: true)
                         result.alreadyInPhotos += 1
+                        recordImport(size: item.size)
                     } else {
-                        do {
-                            let id = try await PhotoLibraryImporter.add(item)
-                            ledger.record(item, assetID: id, existing: false)
-                            result.imported += 1
-                        } catch {
-                            result.errors.append("\(item.primary.url.path): \(error.localizedDescription)")
-                        }
+                        batch.append(item, filename: item.primary.filename, sha256: item.files.map(\.sha256), size: item.size)
+                        if batch.isFull { await flush() }
                     }
-                    importDone += 1
-                    recordImport(size: item.files.reduce(0) { $0 + $1.size }, skipped: result.alreadyInPhotos > handledBefore)
-                    if importDone % 25 == 0 { try? ledger.write(to: destination) }
+                    if Date.now.timeIntervalSince(written) >= Self.ledgerInterval {
+                        await flush()
+                        try? writeRecord(&ledger, to: destination)
+                        written = .now
+                    }
                 }
+                await flush()
             }
             do {
-                try ledger.write(to: destination)
+                try writeRecord(&ledger, to: destination)
             } catch {
                 result.errors.append(String(localized: "The import record could not be saved: \(error.localizedDescription)"))
             }
             importReport = result
             ErrorReport.noteFileErrors("把备份导入照片图库", result.errors, total: result.imported + result.alreadyInPhotos + result.errors.count)
-            phase = .finished
             announceFinished()
+            return true
         } catch {
             importReport = result
-            phase = report == nil ? .idle : .finished
             alertMessage = error.localizedDescription
+            if !FileManager.default.fileExists(atPath: destination.path) { return false }
             ErrorReport.note("把备份导入照片图库", error)
+            return true
         }
     }
 
@@ -903,9 +1133,10 @@ final class BackupModel {
         if autoStart { NSSound(named: "Glass")?.play() }
     }
 
-    /// Stops what is running. A backup stopped by the user does not start again by itself.
+    /// Stops the scan or backup. A backup stopped by the user does not start again by itself.
+    /// A running import is not touched: see `stopImport`.
     func cancel() {
-        if phase == .backingUp || phase == .importing || isResuming, let id = currentUnfinishedID { forgetUnfinished(id) }
+        if phase == .backingUp || isResuming, let id = currentUnfinishedID { forgetUnfinished(id) }
         task?.cancel()
     }
 
@@ -913,37 +1144,24 @@ final class BackupModel {
 
     /// Adding an item to Photos takes about as long as reading this many bytes.
     private static let importOverhead: Int64 = 4 << 20
+    /// Seconds between writes of the import record, which grows to tens of megabytes.
+    private static let ledgerInterval = 20.0
 
-    private func startEstimate(files: Int, bytes: Int64, rateKey: String, overhead: Int64 = 256 << 10) {
-        let prior = UserDefaults.standard.object(forKey: rateKey) as? Double
-        estimator = TimeEstimator(files: files, bytes: bytes, overhead: overhead, priorRate: prior)
-        timeLeft = nil
-        updateTimeLeft(now: .now, force: true)
+    private func startImportClock(files: Int, bytes: Int64, rateKey: String) {
+        importClock.start(files: files, bytes: bytes, rateKey: rateKey, overhead: Self.importOverhead, window: 1800)
+        importTimeLeft = importClock.timeLeft
     }
 
-    /// Remembers the measured speed, so the next run has a first guess right away.
-    private func endEstimate(rateKey: String) {
-        if let rate = estimator?.measuredRate, !isSelfCheck { UserDefaults.standard.set(rate, forKey: rateKey) }
-        estimator = nil
-        timeLeft = nil
+    /// Items already in Photos count as work too: most of an old phone is often there already, and
+    /// an estimate from the newly added ones alone came out many times too long.
+    private func recordImport(size: Int64, files: Int = 1) {
+        importDone += files
+        importClock.add(size: size, files: files)
+        importTimeLeft = importClock.timeLeft
     }
 
-    private func recordImport(size: Int64, skipped: Bool) {
-        if skipped { estimator?.drop(size: size) } else { estimator?.add(size: size, skipped: false) }
-        updateTimeLeft(now: .now)
-    }
-
-    /// At most every five seconds, so the numbers can be read.
-    private func updateTimeLeft(now: Date, force: Bool = false) {
-        guard force || timeLeft == nil || now.timeIntervalSince(timeLeftUpdated) >= 5 else { return }
-        guard let estimator, let remaining = estimator.remaining else { return }
-        timeLeftUpdated = now
-        timeLeft = TimeLeft(seconds: TimeEstimator.rounded(remaining), finish: now.addingTimeInterval(remaining),
-                            bytesPerSecond: estimator.bytesPerSecond)
-    }
-
-    /// Self-check only: a backup in the middle of its run, for the window snapshots.
-    func showSampleProgress(_ show: Bool) {
+    /// Self-check only: a backup and an import in the middle of their runs, for the window snapshots.
+    func showSampleProgress(_ show: Bool, importing: Bool = false) {
         guard isSelfCheck, let plan else { return }
         phase = show ? .backingUp : .finished
         processedFiles = plan.files.count / 3
@@ -951,11 +1169,76 @@ final class BackupModel {
         currentFile = plan.files.first?.relativePath ?? ""
         isResuming = show
         timeLeft = show ? TimeLeft(seconds: 9000, finish: .now.addingTimeInterval(9000), bytesPerSecond: 38_000_000) : nil
+        currentImport = importing ? sampleImport("iPhone A") : nil
+        importQueue = importing ? [sampleImport("iPhone B")] : []
+        importStage = .importing
+        (importDone, importTotal) = (12_340, 41_500)
+        importFile = "IMG_0042.HEIC"
+        importTimeLeft = importing ? TimeLeft(seconds: 5400, finish: .now.addingTimeInterval(5400), bytesPerSecond: 9_000_000) : nil
+    }
+
+    private func sampleImport(_ name: String) -> ImportJob {
+        let folder = URL(fileURLWithPath: "/nowhere/\(name)")
+        return ImportJob(name: name, work: .backups(folders: [folder], destination: folder.deletingLastPathComponent()), confirm: false)
+    }
+
+    /// Self-check only: phones coming and going and the next backup must not disturb an import.
+    func checkPhoneEvents() async -> [String] {
+        guard isSelfCheck else { return [] }
+        let before = (source, phase, autoStart)
+        var lines: [String] = []
+        func expect(_ name: String, _ ok: Bool) { lines.append((ok ? "ok " : "FAIL ") + name) }
+        for busy in [Phase.backingUp, .deleting] {
+            source = .device("sample-a")
+            phase = busy
+            deviceDisconnected("sample-a")
+            expect("unplugged while \(busy)", phase == busy && source == .device("sample-a"))
+        }
+        autoStart = true
+        deviceConnected("sample-a")
+        expect("same phone back: not queued", waitingPhones.isEmpty)
+        deviceConnected("sample-b")
+        expect("second phone waits for the backup", waitingPhones == ["sample-b"] && source == .device("sample-a"))
+        phase = .finished
+        try? await Task.sleep(for: .seconds(3))
+        expect("its turn comes afterwards", waitingPhones.isEmpty)
+
+        // While an import runs
+        currentImport = sampleImport("a")
+        importDone = 5
+        phase = .finished
+        source = .device("sample-a")
+        expect("import does not block the next backup", !isBusy && isWorking && canScan == (destinationURL != nil))
+        deviceConnected("sample-b")
+        expect("next phone taken right away", waitingPhones.isEmpty && source == .device("sample-b"))
+        deviceDisconnected("sample-b")
+        expect("unplugged while importing", isImporting && importDone == 5 && source != .device("sample-b"))
+        addImport(sampleImport("b"))
+        addImport(sampleImport("b"))
+        expect("next import lines up once", importQueue.map(\.name) == ["b"] && currentImport?.name == "a")
+        cancel()
+        expect("stopping the backup leaves the import", isImporting && importQueue.count == 1)
+        currentImport = ImportJob(name: "", work: .phone(id: "sample-c", excluding: [:]), confirm: false)
+        source = .device("sample-c")
+        expect("no backup of a phone being imported", !canScan && !canImportPhone)
+        stopImport()
+        expect("stopping the import empties the line", importQueue.isEmpty)
+        currentImport = nil
+        // A real pass through the lane (the self-check never touches Photos, so it ends at once)
+        addImport(sampleImport("c"))
+        addImport(sampleImport("d"))
+        try? await Task.sleep(for: .seconds(1))
+        expect("the lane runs empty", !isImporting && importQueue.isEmpty && importTask == nil)
+        importDone = 0
+        autoStart = before.2
+        source = before.0
+        phase = before.1
+        return lines
     }
 
     private func recordProgress(index: Int, file: PlannedFile, outcome: FileOutcome, at now: Date) {
-        estimator?.add(size: file.size, skipped: outcome == .skipped, at: now)
-        updateTimeLeft(now: now)
+        backupClock.add(size: file.size, skipped: outcome == .skipped, at: now)
+        if phase == .backingUp { timeLeft = backupClock.timeLeft }
         guard phase == .backingUp, index > processedFiles else { return }
         processedFiles = index
         processedBytes += file.size

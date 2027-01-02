@@ -8,7 +8,7 @@ import Foundation
 /// locked or unplugged, Mac asleep) is not counted as working time.
 public struct TimeEstimator: Sendable {
     /// Seconds of work the current speed is measured over.
-    static let window = 300.0
+    private let window: Double
 
     private struct Bucket { var seconds = 0.0, cost = 0.0, bytes = 0.0 }
 
@@ -22,25 +22,27 @@ public struct TimeEstimator: Sendable {
 
     /// `files`/`bytes`: the work still to do. `priorRate`: seconds per cost unit measured in an
     /// earlier run, used until this run has its own speed.
-    public init(files: Int, bytes: Int64, overhead: Int64 = 256 << 10, priorRate: Double? = nil, start: Date = .now) {
+    public init(files: Int, bytes: Int64, overhead: Int64 = 256 << 10, priorRate: Double? = nil, window: Double = 300, start: Date = .now) {
+        self.window = window
         self.overhead = Double(overhead)
         self.priorRate = priorRate.flatMap { $0 > 0 && $0.isFinite ? $0 : nil }
         remainingCost = Double(bytes) + Double(files) * Double(overhead)
         last = start
     }
 
-    /// Records one processed file. `skipped`: nothing was read for it.
-    public mutating func add(size: Int64, skipped: Bool, at now: Date = .now) {
+    /// Records processed work: one file, or `files` handled together (`size` is their total).
+    /// `skipped`: nothing was read for it.
+    public mutating func add(size: Int64, files: Int = 1, skipped: Bool, at now: Date = .now) {
         let elapsed = max(0, now.timeIntervalSince(last))
         last = max(last, now)
         guard !skipped else { return }
-        let cost = Double(size) + overhead
+        let cost = Double(size) + overhead * Double(files)
         remainingCost = max(0, remainingCost - cost)
         // Anything far slower than expected was a pause, not work.
         let expected = rate.map { $0 * cost }
         let seconds = if let expected { elapsed > max(60, expected * 10) ? expected : elapsed }
                       else { min(elapsed, max(120, Double(size) / 2_000_000)) }
-        samples += 1
+        samples += files
         if let current = buckets.last, current.seconds + seconds < 1 {
             buckets[buckets.count - 1].seconds += seconds
             buckets[buckets.count - 1].cost += cost
@@ -49,7 +51,7 @@ public struct TimeEstimator: Sendable {
             buckets.append(Bucket(seconds: seconds, cost: cost, bytes: Double(size)))
         }
         sum.seconds += seconds; sum.cost += cost; sum.bytes += Double(size)
-        while let first = buckets.first, buckets.count > 1, sum.seconds - first.seconds > Self.window {
+        while let first = buckets.first, buckets.count > 1, sum.seconds - first.seconds > window {
             sum.seconds -= first.seconds; sum.cost -= first.cost; sum.bytes -= first.bytes
             buckets.removeFirst()
         }

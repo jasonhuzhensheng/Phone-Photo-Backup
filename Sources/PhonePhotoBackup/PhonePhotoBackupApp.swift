@@ -23,7 +23,7 @@ struct PhonePhotoBackupApp: App {
                 .onAppear {
                     LocalAPI.shared.start(model)
                     // ⌘Q or closing the window during a scan / backup / import / delete: hide and finish first, then quit (T-174)
-                    QuitKeepsWork.activeCount = { [model] in model.isBusy ? 1 : 0 }
+                    QuitKeepsWork.activeCount = { [model] in model.isWorking ? 1 : 0 }
                 }
         }
         .windowResizability(.contentMinSize)
@@ -58,9 +58,11 @@ struct PhonePhotoBackupApp: App {
                 OpenBackupVideosButton(title: "Browse Backup Videos…")
                     .environment(model)
                     .keyboardShortcut("v", modifiers: [.command, .shift])
-                Button("Stop") { model.cancel() }
+                OpenLibraryVideosButton(title: "Videos in Photos…")
+                    .keyboardShortcut("l", modifiers: [.command, .shift])
+                Button("Stop") { if model.isBusy { model.cancel() } else { model.stopImport() } }
                     .keyboardShortcut(".")
-                    .disabled(!model.isBusy)
+                    .disabled(!model.isWorking)
                 Divider()
                 Button("Show Backup Folder in Finder") { model.revealBackupFolder() }
                     .disabled(model.plan == nil && model.report == nil)
@@ -72,6 +74,12 @@ struct PhonePhotoBackupApp: App {
                 .environment(model)
         }
         .defaultSize(width: 1100, height: 720)
+
+        Window("Videos in Photos", id: LibraryVideosView.windowID) {
+            LibraryVideosView()
+                .environment(model)
+        }
+        .defaultSize(width: 900, height: 720)
     }
 }
 

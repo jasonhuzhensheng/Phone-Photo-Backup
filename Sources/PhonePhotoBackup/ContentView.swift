@@ -6,32 +6,42 @@ struct ContentView: View {
     @Environment(BackupModel.self) private var model
     @Environment(Updater.self) private var updater
     @Environment(\.openWindow) private var openWindow
+    /// Heights of everything between the header and the buttons, and of the part that shows it.
+    @State private var middleHeight: CGFloat = 0
+    @State private var visibleHeight: CGFloat = 0
+
+    /// A backup and an import shown together need more room: the window grows downwards (then
+    /// upwards) as far as its screen allows, and the middle scrolls beyond that.
+    private func growWindow() {
+        guard middleHeight > visibleHeight + 1, visibleHeight > 0,
+              let window = NSApp.windows.first(where: { $0.identifier?.rawValue.hasPrefix("main") == true }),
+              !window.styleMask.contains(.fullScreen), let screen = window.screen?.visibleFrame else { return }
+        var frame = window.frame
+        let height = min(frame.height + middleHeight - visibleHeight, screen.height)
+        guard height > frame.height else { return }
+        frame.origin.y = max(screen.minY, frame.maxY - height)
+        frame.size.height = height
+        window.setFrame(frame, display: true)
+    }
 
     var body: some View {
         @Bindable var model = model
         VStack(alignment: .leading, spacing: 18) {
             header
-            GroupBox {
-                VStack(spacing: 0) {
-                    SourceRow()
-                    Divider().padding(.vertical, 8)
-                    FolderRow(title: "Backup location", placeholder: "A separate folder or external drive",
-                              systemImage: "externaldrive", url: model.destinationURL, disabled: model.isBusy,
-                              choose: model.chooseDestination, drop: model.setDestination)
-                    Divider().padding(.vertical, 8)
-                    ReferenceRow()
-                }
-                .padding(6)
+            ScrollView {
+                middle.onGeometryChange(for: CGFloat.self) { $0.size.height } action: { middleHeight = $0 }
             }
-            options
-            StatusPanel()
-                .frame(maxWidth: .infinity, minHeight: 116, alignment: .topLeading)
+            .scrollBounceBehavior(.basedOnSize)
+            .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { visibleHeight = $0 }
+            .onChange(of: middleHeight) { Task { growWindow() } }
             actions
         }
         .padding(24)
         .frame(minWidth: 620, idealWidth: 680, minHeight: 540)
         .task {
-            SelfCheck.runIfRequested(model: model) { openWindow(id: BackupVideosView.windowID) }
+            SelfCheck.runIfRequested(model: model) { openWindow(id: BackupVideosView.windowID) } openLibrary: {
+                openWindow(id: LibraryVideosView.windowID)
+            }
             updater.checkAutomaticallyIfDue()
         }
         .sheet(isPresented: Binding(get: { updater.showingWindow && model.review == nil },
@@ -83,6 +93,28 @@ struct ContentView: View {
                 Text("Up to \(pending.count.formatted()) photos and videos (\(ByteCountFormatter.string(fromByteCount: pending.bytes, countStyle: .file))) will be added to Photos, in the album “\(PhotoLibraryImporter.albumName)”. Items already in Photos are skipped. With iCloud Photos turned on, they sync to your other devices.")
             }
         }
+    }
+
+    private var middle: some View {
+        VStack(alignment: .leading, spacing: 18) {
+            GroupBox {
+                VStack(spacing: 0) {
+                    SourceRow()
+                    Divider().padding(.vertical, 8)
+                    FolderRow(title: "Backup location", placeholder: "A separate folder or external drive",
+                              systemImage: "externaldrive", url: model.destinationURL, disabled: model.isBusy,
+                              choose: model.chooseDestination, drop: model.setDestination)
+                    Divider().padding(.vertical, 8)
+                    ReferenceRow()
+                }
+                .padding(6)
+            }
+            options
+            StatusPanel()
+                .frame(maxWidth: .infinity, minHeight: model.isImporting ? nil : 116, alignment: .topLeading)
+            ImportPanel()
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 
     private var options: some View {
@@ -138,10 +170,11 @@ struct ContentView: View {
             .foregroundStyle(.secondary)
             Spacer()
             switch model.phase {
-            case .backingUp, .scanning, .importing:
+            case .backingUp, .scanning:
                 Button("Stop", role: .cancel) { model.cancel() }
                     .keyboardShortcut(.cancelAction)
             default:
+                OpenLibraryVideosButton()
                 OpenBackupVideosButton()
                 Menu("Import into Photos") {
                     Button("Import This Phone Directly (No Backup)…") { model.importPhoneDirectly() }
@@ -414,14 +447,11 @@ private struct StatusPanel: View {
                         ProgressView().controlSize(.small)
                         Text("Moving the selected items to Recently Deleted in Photos…")
                     }
-                case .importing:
-                    importProgress
                 case .finished:
                     VStack(alignment: .leading, spacing: 14) {
                         if let report = model.report { ReportSummary(report: report) }
                         if model.resumedWithoutDeleting { DeletionSkippedNotice() }
                         if let deletion = model.deletionReport { DeletionSummary(result: deletion) }
-                        if let result = model.importReport { ImportSummary(result: result) }
                         if model.autoStart, case .device = model.source {
                             Label("Done. You can unplug this phone and connect the next one.", systemImage: "arrow.triangle.2.circlepath")
                                 .foregroundStyle(.secondary)
@@ -453,7 +483,7 @@ private struct StatusPanel: View {
                     .monospacedDigit()
             }
             .font(.callout)
-            TimeLeftLine(paused: isPaused)
+            TimeLeftLine(left: model.timeLeft, paused: isPaused)
             Text(verbatim: model.currentFile)
                 .font(.caption)
                 .foregroundStyle(.secondary)
@@ -466,38 +496,6 @@ private struct StatusPanel: View {
             if model.resumedWithoutDeleting { DeletionSkippedNotice() }
             if case .device = model.source {
                 deviceNotice
-            }
-        }
-    }
-
-    @ViewBuilder private var importProgress: some View {
-        switch model.importStage {
-        case .preparing:
-            HStack(spacing: 10) {
-                ProgressView().controlSize(.small)
-                Text("Finding photos and videos to import…")
-            }
-        case .checkingLibrary:
-            HStack(spacing: 10) {
-                ProgressView().controlSize(.small)
-                Text("Checking which photos are already in Photos…")
-            }
-        case .importing:
-            VStack(alignment: .leading, spacing: 8) {
-                ProgressView(value: model.fractionComplete)
-                HStack {
-                    Text("Importing into Photos: \(model.importDone.formatted()) of \(model.importTotal.formatted())")
-                    Spacer()
-                    Text(verbatim: model.fractionComplete.formatted(.percent.precision(.fractionLength(0))))
-                        .monospacedDigit()
-                }
-                .font(.callout)
-                TimeLeftLine(paused: false)
-                Text(verbatim: model.currentFile)
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
-                    .truncationMode(.middle)
             }
         }
     }
@@ -529,14 +527,96 @@ private struct StatusPanel: View {
     }
 }
 
+/// The import into Photos: a lane of its own below the backup, so the next phone can be backed up meanwhile.
+private struct ImportPanel: View {
+    @Environment(BackupModel.self) private var model
+
+    /// Interrupted imports whose backup drive is missing; the others are running or lined up.
+    private var waiting: [PendingImport] {
+        model.unfinishedImports.filter { !model.isRunningOrQueued($0) }
+    }
+
+    var body: some View {
+        if model.isImporting || model.importReport != nil || model.importDeletion != nil || !waiting.isEmpty {
+            GroupBox {
+                VStack(alignment: .leading, spacing: 12) {
+                    if let job = model.currentImport {
+                        HStack {
+                            Text("Importing “\(job.name)” into Photos").font(.headline)
+                            Spacer()
+                            Button("Stop Import", role: .cancel) { model.stopImport() }
+                        }
+                        importProgress
+                        if !model.importQueue.isEmpty {
+                            Text("Next: \(model.importQueue.map(\.name).joined(separator: ", "))")
+                                .font(.callout).foregroundStyle(.secondary)
+                        }
+                        if job.readsPhone {
+                            Label("Keep the phone unlocked and connected until the import finishes.", systemImage: "iphone")
+                                .font(.caption).foregroundStyle(.secondary)
+                        } else {
+                            Label("You can unplug the phone and back up the next one while this runs.", systemImage: "arrow.triangle.2.circlepath")
+                                .font(.caption).foregroundStyle(.secondary)
+                        }
+                    }
+                    if let deletion = model.importDeletion { DeletionSummary(result: deletion) }
+                    if !model.isImporting, let result = model.importReport { ImportSummary(result: result) }
+                    ForEach(waiting) { pending in
+                        HStack {
+                            Label("The import of “\(pending.name)” into Photos was interrupted. It continues by itself when the backup drive is connected.",
+                                  systemImage: "arrow.clockwise.circle")
+                            Spacer()
+                            Button("Don’t Continue") { model.forgetImport(pending.id) }
+                        }
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(8)
+            }
+        }
+    }
+
+    @ViewBuilder private var importProgress: some View {
+        switch model.importStage {
+        case .preparing:
+            HStack(spacing: 10) {
+                ProgressView().controlSize(.small)
+                Text("Finding photos and videos to import…")
+            }
+        case .checkingLibrary:
+            HStack(spacing: 10) {
+                ProgressView().controlSize(.small)
+                Text("Checking which photos are already in Photos…")
+            }
+        case .importing:
+            VStack(alignment: .leading, spacing: 8) {
+                ProgressView(value: model.importFraction)
+                HStack {
+                    Text("Importing into Photos: \(model.importDone.formatted()) of \(model.importTotal.formatted())")
+                    Spacer()
+                    Text(verbatim: model.importFraction.formatted(.percent.precision(.fractionLength(0))))
+                        .monospacedDigit()
+                }
+                .font(.callout)
+                TimeLeftLine(left: model.importTimeLeft)
+                Text(verbatim: model.importFile)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+            }
+        }
+    }
+}
+
 /// Time left, finish time and speed below every progress bar.
 private struct TimeLeftLine: View {
-    @Environment(BackupModel.self) private var model
-    let paused: Bool
+    let left: TimeLeft?
+    var paused = false
 
     var body: some View {
         HStack {
-            if let left = model.timeLeft {
+            if let left {
                 if paused {
                     Text("About \(left.durationText) left")
                 } else {

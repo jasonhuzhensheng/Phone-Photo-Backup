@@ -2,6 +2,7 @@ import AppKit
 import AVFoundation
 import AVKit
 import BackupCore
+import Photos
 import SwiftUI
 import UniformTypeIdentifiers
 
@@ -118,6 +119,8 @@ struct PreviewEntry: Identifiable {
     let isVideo: Bool
     /// A file on this Mac. When nil, the preview looks for a backup copy and else reads the phone.
     let fileURL: URL?
+    /// An item in the Photos library, by its local identifier.
+    var assetID: String?
 }
 
 /// Where to read entries that are not files on this Mac.
@@ -223,7 +226,14 @@ struct MediaPreviewSheet: View {
     }
 
     private var sourceNote: LocalizedStringKey {
-        switch media {
+        if item.assetID != nil {
+            switch media {
+            case .loading: return "Loading from Photos… A video kept only in iCloud is downloaded first."
+            case .video, .image: return "Playing from your Photos library."
+            case .failed: break
+            }
+        }
+        return switch media {
         case .video(_, _, fromBackup: true), .image(_, fromBackup: true):
             "Showing the backup copy on this Mac."
         case .video(_, _, fromBackup: false):
@@ -253,6 +263,18 @@ struct MediaPreviewSheet: View {
     private func load(_ item: PreviewEntry) async {
         stop()
         media = .loading
+        if let assetID = item.assetID {
+            do {
+                let player = AVPlayer(playerItem: try await PhotoLibraryImporter.playerItem(of: assetID))
+                guard !Task.isCancelled else { return }
+                media = .video(player, loader: nil, fromBackup: false)
+                player.play()
+            } catch {
+                guard !Task.isCancelled else { return }
+                media = .failed(error.localizedDescription)
+            }
+            return
+        }
         let backupCopy = item.fileURL ?? phone?.backupDirectory.flatMap {
             PhoneReview.backupCopy(of: PhoneItem(relativePath: item.id, size: item.size, date: nil), in: $0)
         }

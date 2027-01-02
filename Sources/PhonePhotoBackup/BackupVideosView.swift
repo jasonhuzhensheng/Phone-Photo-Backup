@@ -242,7 +242,12 @@ struct BackupVideosView: View {
             case .ready:
                 VStack(spacing: 0) {
                     AIRows(id: "backup-videos", rows: browser.listed, selection: .multi($browser.selection)) { video in
-                        VideoRow(video: video, browser: browser) { play([video]) }
+                        VideoRow(filename: video.filename, isLivePhotoVideo: video.isLivePhotoVideo,
+                                 details: browser.details(of: video), size: video.size,
+                                 thumbnail: browser.thumbnails[video.id],
+                                 marked: Binding(get: { browser.marked.contains(video.id) },
+                                                 set: { browser.mark([video], $0) })) { play([video]) }
+                            .onAppear { browser.loadDetails(video) }
                     }
                     .search(text: $browser.search, prompt: String(localized: "Search videos")) { browser.searchText(of: $0) }
                     .typeSelect { $0.filename }
@@ -255,7 +260,7 @@ struct BackupVideosView: View {
                         Button("Unmark") { browser.mark(videos, false) }
                             .disabled(!videos.contains { browser.marked.contains($0.id) })
                         Divider()
-                        Button("Move to Trash…", role: .destructive) { askToTrash(videos) }.disabled(model.isBusy)
+                        Button("Move to Trash…", role: .destructive) { askToTrash(videos) }.disabled(model.isWorking)
                     }
                     .onOpen(play)
                     .onSpace(play)
@@ -273,7 +278,7 @@ struct BackupVideosView: View {
     }
 
     private func askToTrash(_ videos: [BackupVideo]) {
-        guard !videos.isEmpty, !model.isBusy else { return }
+        guard !videos.isEmpty, !model.isWorking else { return }
         trashing = videos
         confirmingTrash = true
     }
@@ -309,8 +314,8 @@ struct BackupVideosView: View {
                 Button("Clear") { browser.marked = [] }
             }
             Button("Move to Trash…", role: .destructive) { askToTrash(browser.markedVideos) }
-                .disabled(browser.marked.isEmpty || model.isBusy)
-                .help(model.isBusy ? "Wait until the backup or import has finished" : "Move the marked videos to the Trash")
+                .disabled(browser.marked.isEmpty || model.isWorking)
+                .help(model.isWorking ? "Wait until the backup or import has finished" : "Move the marked videos to the Trash")
         }
         .controlSize(.large)
     }
@@ -336,25 +341,27 @@ private struct FolderRow: View {
     }
 }
 
-private struct VideoRow: View {
-    let video: BackupVideo
-    let browser: BackupVideoBrowser
+/// One video in a list: check box, thumbnail that plays it, name, details and size.
+struct VideoRow: View {
+    let filename: String
+    var isLivePhotoVideo = false
+    let details: String
+    let size: Int64
+    let thumbnail: NSImage?
+    @Binding var marked: Bool
     let preview: () -> Void
 
     var body: some View {
         HStack(spacing: 10) {
-            Toggle("", isOn: Binding(
-                get: { browser.marked.contains(video.id) },
-                set: { if $0 { browser.marked.insert(video.id) } else { browser.marked.remove(video.id) } }
-            ))
-            .labelsHidden()
-            .toggleStyle(.checkbox)
+            Toggle("", isOn: $marked)
+                .labelsHidden()
+                .toggleStyle(.checkbox)
 
             Button(action: preview) {
                 ZStack {
                     RoundedRectangle(cornerRadius: 6).fill(.quaternary)
-                    if let image = browser.thumbnails[video.id] {
-                        Image(nsImage: image).resizable().scaledToFill()
+                    if let thumbnail {
+                        Image(nsImage: thumbnail).resizable().scaledToFill()
                     } else {
                         Image(systemName: "video").font(.title2).foregroundStyle(.secondary)
                     }
@@ -372,22 +379,21 @@ private struct VideoRow: View {
 
             VStack(alignment: .leading, spacing: 4) {
                 HStack(spacing: 6) {
-                    Text(verbatim: video.filename).font(.body.weight(.medium))
-                    if video.isLivePhotoVideo {
+                    Text(verbatim: filename).font(.body.weight(.medium))
+                    if isLivePhotoVideo {
                         Text("Live Photo").font(.caption).foregroundStyle(.secondary)
                     }
                 }
-                Text(verbatim: browser.details(of: video))
+                Text(verbatim: details)
                     .font(.caption)
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
                     .truncationMode(.middle)
             }
             Spacer()
-            Text(verbatim: ByteCountFormatter.string(fromByteCount: video.size, countStyle: .file))
+            Text(verbatim: ByteCountFormatter.string(fromByteCount: size, countStyle: .file))
                 .font(.body.monospacedDigit())
         }
-        .onAppear { browser.loadDetails(video) }
     }
 }
 

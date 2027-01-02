@@ -13,12 +13,15 @@ enum SelfCheck {
         return arguments[i + 1]
     }()
 
-    static func runIfRequested(model: BackupModel, openVideos: @escaping @MainActor () -> Void) {
+    static func runIfRequested(model: BackupModel, openVideos: @escaping @MainActor () -> Void,
+                               openLibrary: @escaping @MainActor () -> Void) {
         guard let directory else { return }
         let output = URL(fileURLWithPath: directory)
         Task { @MainActor in
             try? await Task.sleep(for: .seconds(1))
             snapshot(output.appendingPathComponent("1-initial.png"))
+            let checks = await model.checkPhoneEvents()
+            try? checks.joined(separator: "\n").write(to: output.appendingPathComponent("0-phone-events.txt"), atomically: true, encoding: .utf8)
             model.scan()
             await waitUntil { model.phase != .scanning }
             snapshot(output.appendingPathComponent("2-scanned.png"))
@@ -28,10 +31,19 @@ enum SelfCheck {
             model.showSampleProgress(true)
             try? await Task.sleep(for: .milliseconds(400))
             snapshot(output.appendingPathComponent("3b-progress.png"))
+            model.showSampleProgress(true, importing: true)
+            try? await Task.sleep(for: .milliseconds(400))
+            snapshot(output.appendingPathComponent("3c-backup-and-import.png"))
+            model.showSampleProgress(false, importing: true)
+            try? await Task.sleep(for: .milliseconds(400))
+            snapshot(output.appendingPathComponent("3d-import-only.png"))
             model.showSampleProgress(false)
             openVideos()
             try? await Task.sleep(for: .seconds(4))
             snapshot(output.appendingPathComponent("4-videos.png"), windowID: BackupVideosView.windowID)
+            openLibrary()
+            try? await Task.sleep(for: .seconds(2))
+            snapshot(output.appendingPathComponent("4b-library-videos.png"), windowID: LibraryVideosView.windowID)
             let review = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 860, height: 1100), styleMask: [.titled],
                                   backing: .buffered, defer: false)
             review.isReleasedWhenClosed = false

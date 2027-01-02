@@ -46,8 +46,8 @@ struct LanguageMenu: View {
         let alert = NSAlert()
         alert.messageText = String(localized: "The new language is used after AI照片备份 restarts.")
         let canRestart = Bundle.main.bundleURL.pathExtension == "app"
-        if model.isBusy || !canRestart {
-            alert.informativeText = model.isBusy
+        if model.isWorking || !canRestart {
+            alert.informativeText = model.isWorking
                 ? String(localized: "Work in progress is not interrupted. The language changes the next time you open the app.")
                 : String(localized: "The language changes the next time you open the app.")
             alert.addButton(withTitle: String(localized: "OK"))

@@ -98,7 +98,8 @@ enum PhotoBackupMCP {
                 停掉正在跑的备份或导入。不带 confirm 只说明会停什么，带 confirm: true 才停。\
                 已经存好的文件都留着，再备份时不会重复复制；停掉的备份不会自己接着跑，要用 start_backup 重新开始。
                 """,
-                properties: ["confirm": .boolean("true 才真正停；不给或 false 只预览")],
+                properties: ["confirm": .boolean("true 才真正停；不给或 false 只预览"),
+                             "what": .string("停哪个：backup 备份，import 导入；两个都在跑时必须给")],
                 readOnly: false,
                 run: stopBackup),
         ]
@@ -210,7 +211,9 @@ enum PhotoBackupMCP {
     }
 
     static func stopBackup(_ args: McpArgs) -> McpResult {
-        guard let reply = McpKit.http(port: port, "/stop", body: ["confirm": args.bool("confirm") ?? false], timeout: 10) else {
+        var body: [String: Any] = ["confirm": args.bool("confirm") ?? false]
+        if let what = args.string("what") { body["what"] = what }
+        guard let reply = McpKit.http(port: port, "/stop", body: body, timeout: 10) else {
             return .fail("「AI照片备份」App 没在运行，没有可停的备份。")
         }
         if let error = reply["error"] as? String { return .fail(error) }
@@ -395,7 +398,7 @@ extension BackupModel {
         }
     }
 
-    private var mcpTimeLeft: [String: Any] {
+    private func mcpTimeLeft(_ timeLeft: TimeLeft?) -> [String: Any] {
         guard let timeLeft else { return ["time_left": "正在估算"] }
         var out: [String: Any] = ["time_left_minutes": Int(timeLeft.seconds / 60), "estimated_finish": timeLeft.finishText]
         if let speed = timeLeft.bytesPerSecond { out["speed"] = Self.bytes(Int64(speed)) + "/s" }
@@ -403,7 +406,8 @@ extension BackupModel {
     }
 
     func mcpStatus() -> [String: Any] {
-        var out: [String: Any] = ["phase": "\(phase)", "source": sourceDescription,
+        // The import is a lane of its own; `phase` names it only when nothing else runs.
+        var out: [String: Any] = ["phase": isImporting && !isBusy ? "importing" : "\(phase)", "source": sourceDescription,
                                   "backup_location": destinationURL?.path ?? "none"]
         out["phones_connected"] = devices.devices.map { d -> [String: Any] in
             let state: String = switch d.state {
@@ -420,12 +424,16 @@ extension BackupModel {
                                "bytes_done": Self.bytes(processedBytes), "bytes_total": Self.bytes(plan.totalBytes),
                                "percent": Int(fractionComplete * 100), "current_file": currentFile,
                                "continuing_interrupted": isResuming]
-            progress.merge(mcpTimeLeft) { $1 }
+            progress.merge(mcpTimeLeft(timeLeft)) { $1 }
             out["progress"] = progress
         }
-        if phase == .importing {
-            out["import_progress"] = (["done": importDone, "total": importTotal] as [String: Any]).merging(mcpTimeLeft) { $1 }
+        if let currentImport {
+            out["import_progress"] = (["name": currentImport.name, "stage": "\(importStage)", "done": importDone,
+                                       "total": importTotal] as [String: Any]).merging(mcpTimeLeft(importTimeLeft)) { $1 }
+            if !importQueue.isEmpty { out["import_queue"] = importQueue.map(\.name) }
         }
+        let waiting = unfinishedImports.filter { !isRunningOrQueued($0) }
+        if !waiting.isEmpty { out["unfinished_imports"] = waiting.map { ["name": $0.name, "backup_location": $0.destination] } }
         if !unfinished.isEmpty, !isBusy {
             out["unfinished_backups"] = unfinished.map { ["name": $0.name, "backup_location": $0.destination] }
         }
@@ -446,10 +454,21 @@ extension BackupModel {
     /// Preview (scan) or start a backup on behalf of Claude. Never deletes anything and skips the
     /// review of large videos (which is only for deleting through Photos).
     func mcpStop(_ body: [String: Any]) -> [String: Any] {
-        guard phase == .backingUp || phase == .importing else { return ["error": "现在没有在跑的备份或导入。"] }
-        let what = phase == .importing ? "导入" : "备份"
+        let running = [phase == .backingUp ? "backup" : nil, isImporting ? "import" : nil].compactMap { $0 }
+        guard !running.isEmpty else { return ["error": "现在没有在跑的备份或导入。"] }
+        let wanted = body["what"] as? String
+        if wanted == nil, running.count > 1 {
+            return ["error": "备份和导入都在跑，用 what 说明停哪个：backup 或 import。", "running": running]
+        }
+        let target = wanted ?? running[0]
+        guard running.contains(target) else { return ["error": "\(target) 现在没有在跑。", "running": running] }
+        let what = target == "import" ? "导入" : "备份"
         guard body["confirm"] as? Bool == true else {
-            return ["status": "正在\(what)，带 confirm: true 才会停。已经存好的文件会留着。", "files_done": processedFiles]
+            return ["status": "正在\(what)，带 confirm: true 才会停。已经存好的文件会留着。", "files_done": target == "import" ? importDone : processedFiles]
+        }
+        if target == "import" {
+            stopImport()
+            return ["status": "已停止导入。已经导入的都留着，再导入时会跳过。"]
         }
         cancel()
         return ["status": "已停止\(what)。已经存好的文件都留着，用 start_backup 可以接着备。"]

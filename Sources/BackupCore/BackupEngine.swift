@@ -181,7 +181,7 @@ public enum BackupEngine {
         }
     }
 
-    static func safeFolderName(_ name: String) -> String {
+    public static func safeFolderName(_ name: String) -> String {
         let forbidden = CharacterSet(charactersIn: "<>:\"/\\|?*").union(CharacterSet(charactersIn: "\u{00}"..."\u{1F}"))
         let replaced = String(String.UnicodeScalarView(name.unicodeScalars.map { forbidden.contains($0) ? "_" : $0 }))
         let cleaned = replaced.trimmingCharacters(in: CharacterSet(charactersIn: " ."))

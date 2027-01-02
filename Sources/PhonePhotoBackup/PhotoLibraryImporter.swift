@@ -1,4 +1,5 @@
 @preconcurrency import AVFoundation
+import AppKit
 import BackupCore
 import Foundation
 import ImageIO
@@ -9,9 +10,13 @@ import ImageIO
 enum PhotoLibraryImporter {
     enum ImportError: LocalizedError {
         case notAuthorized
+        case notInLibrary
 
         var errorDescription: String? {
-            String(localized: "AI照片备份 is not allowed to use Photos. Allow it in System Settings > Privacy & Security > Photos, then try again.")
+            switch self {
+            case .notInLibrary: String(localized: "The video is no longer in Photos, or could not be loaded.")
+            case .notAuthorized: String(localized: "AI照片备份 is not allowed to use Photos. Allow it in System Settings > Privacy & Security > Photos, then try again.")
+            }
         }
     }
 
@@ -73,6 +78,83 @@ enum PhotoLibraryImporter {
         return result
     }
 
+    enum VideoScan: Sendable {
+        case progress(done: Int, total: Int)
+        case finished([LibraryVideo])
+    }
+
+    /// Every video in the library with its size. Photos gives sizes one item at a time, so this
+    /// reports progress and runs off the main thread.
+    static func videos() -> AsyncThrowingStream<VideoScan, Error> {
+        AsyncThrowingStream { continuation in
+            let task = Task.detached(priority: .userInitiated) {
+                let options = PHFetchOptions()
+                options.includeHiddenAssets = true
+                let assets = PHAsset.fetchAssets(with: .video, options: options)
+                var found: [LibraryVideo] = []
+                found.reserveCapacity(assets.count)
+                for position in 0..<assets.count {
+                    if Task.isCancelled { return continuation.finish(throwing: CancellationError()) }
+                    if position % 100 == 0 { continuation.yield(.progress(done: position, total: assets.count)) }
+                    autoreleasepool {
+                        let asset = assets.object(at: position)
+                        let resources = PHAssetResource.assetResources(for: asset)
+                        let primary = resources.first { $0.type == .video } ?? resources.first
+                        found.append(LibraryVideo(id: asset.localIdentifier, filename: primary?.originalFilename ?? "",
+                                                  size: resources.reduce(0) { $0 + size(of: $1) },
+                                                  date: asset.creationDate, duration: asset.duration))
+                    }
+                }
+                continuation.yield(.finished(found))
+                continuation.finish()
+            }
+            continuation.onTermination = { _ in task.cancel() }
+        }
+    }
+
+    /// PhotoKit has no public size; `fileSize` is what it keeps on the resource. 0 if that goes away.
+    private static func size(of resource: PHAssetResource) -> Int64 {
+        guard resource.responds(to: NSSelectorFromString("fileSize")) else { return 0 }
+        return (resource.value(forKey: "fileSize") as? NSNumber)?.int64Value ?? 0
+    }
+
+    static func thumbnail(of identifier: String, deliver: @escaping @Sendable (NSImage) -> Void) {
+        guard let asset = PHAsset.fetchAssets(withLocalIdentifiers: [identifier], options: nil).firstObject else { return }
+        let options = PHImageRequestOptions()
+        options.isNetworkAccessAllowed = true
+        PHImageManager.default().requestImage(for: asset, targetSize: CGSize(width: 320, height: 180),
+                                              contentMode: .aspectFill, options: options) { image, _ in
+            if let image { deliver(image) }
+        }
+    }
+
+    static func playerItem(of identifier: String) async throws -> sending AVPlayerItem {
+        guard let asset = PHAsset.fetchAssets(withLocalIdentifiers: [identifier], options: nil).firstObject else {
+            throw ImportError.notInLibrary
+        }
+        let options = PHVideoRequestOptions()
+        options.isNetworkAccessAllowed = true
+        options.deliveryMode = .automatic
+        return try await withCheckedThrowingContinuation { continuation in
+            PHImageManager.default().requestPlayerItem(forVideo: asset, options: options) { item, info in
+                if let item {
+                    continuation.resume(returning: item)
+                } else {
+                    continuation.resume(throwing: info?[PHImageErrorKey] as? Error ?? ImportError.notInLibrary)
+                }
+            }
+        }
+    }
+
+    /// True for a phone's `IMG_E1234` file (the edited copy of `IMG_1234`) when the library already
+    /// has that photo with its edit: adding the copy would only make a second, identical picture.
+    static func hasEdit(filename: String, date: Date?) -> Bool {
+        guard let original = PhotosImport.originalName(ofEdited: filename),
+              let id = try? uniqueMatches(for: [(path: "", filename: original, date: date)])[""],
+              let asset = PHAsset.fetchAssets(withLocalIdentifiers: [id], options: nil).firstObject else { return false }
+        return asset.hasAdjustments
+    }
+
     /// Moves library items to Recently Deleted (recoverable for 30 days). With iCloud Photos on,
     /// the deletion syncs to the iPhone, where the items also go to Recently Deleted. macOS asks the
     /// user to confirm. Returns how many items were deleted.
@@ -119,37 +201,49 @@ enum PhotoLibraryImporter {
         return formatter.date(from: text)
     }
 
-    /// Adds one item (photo, video or Live Photo) and returns the new asset's local identifier.
+    /// Adds items (photos, videos, Live Photos) in one change, which is much faster than one change
+    /// each. When Photos refuses the change, every item is added on its own, so one bad file does
+    /// not hold back the rest. Returns each new asset's local identifier, or why it failed.
+    static func add(_ items: [ImportItem]) async -> [Result<String?, Error>] {
+        let album: PHAssetCollection?
+        do { album = try await importAlbum() } catch { return items.map { _ in .failure(error) } }
+        return await ImportBatch<ImportItem>.add(items, all: { try await create($0, in: album) },
+                                                 one: { try await addAlone($0, in: album) })
+    }
+
     /// A Live Photo that Photos refuses to pair is added as a separate photo and video.
-    static func add(_ item: ImportItem) async throws -> String? {
+    private static func addAlone(_ item: ImportItem, in album: PHAssetCollection?) async throws -> String? {
         do {
-            return try await create(item)
+            return try await create([item], in: album)[0]
         } catch where item.isLivePhoto {
-            let photoID = try await create(ImportItem(photo: item.photo, video: nil))
-            _ = try await create(ImportItem(photo: nil, video: item.video))
+            let photoID = try await create([ImportItem(photo: item.photo, video: nil)], in: album)[0]
+            _ = try await create([ImportItem(photo: nil, video: item.video)], in: album)
             return photoID
         }
     }
 
-    private static func create(_ item: ImportItem) async throws -> String? {
-        let album = try await importAlbum()
-        let created = CreatedID()
+    private static func create(_ items: [ImportItem], in album: PHAssetCollection?) async throws -> [String?] {
+        let created = CreatedIDs()
         try await PHPhotoLibrary.shared().performChanges {
-            let request = PHAssetCreationRequest.forAsset()
-            func add(_ type: PHAssetResourceType, _ file: ImportFile) {
-                let options = PHAssetResourceCreationOptions()
-                options.originalFilename = file.filename
-                options.shouldMoveFile = false // the backup copy stays where it is
-                request.addResource(with: type, fileURL: file.url, options: options)
-            }
-            if let photo = item.photo { add(.photo, photo) }
-            if let video = item.video { add(item.photo == nil ? .video : .pairedVideo, video) }
-            if let placeholder = request.placeholderForCreatedAsset {
-                created.value = placeholder.localIdentifier
-                if let album, let change = PHAssetCollectionChangeRequest(for: album) {
-                    change.addAssets([placeholder] as NSArray)
+            var placeholders: [PHObjectPlaceholder] = []
+            var ids: [String?] = []
+            for item in items {
+                let request = PHAssetCreationRequest.forAsset()
+                func add(_ type: PHAssetResourceType, _ file: ImportFile) {
+                    let options = PHAssetResourceCreationOptions()
+                    options.originalFilename = file.filename
+                    options.shouldMoveFile = false // the backup copy stays where it is
+                    request.addResource(with: type, fileURL: file.url, options: options)
                 }
+                if let photo = item.photo { add(.photo, photo) }
+                if let video = item.video { add(item.photo == nil ? .video : .pairedVideo, video) }
+                ids.append(request.placeholderForCreatedAsset?.localIdentifier)
+                if let placeholder = request.placeholderForCreatedAsset { placeholders.append(placeholder) }
             }
+            if let album, !placeholders.isEmpty, let change = PHAssetCollectionChangeRequest(for: album) {
+                change.addAssets(placeholders as NSArray)
+            }
+            created.value = ids
         }
         return created.value
     }
@@ -171,10 +265,10 @@ enum PhotoLibraryImporter {
     }
 }
 
-private final class CreatedID: @unchecked Sendable {
+private final class CreatedIDs: @unchecked Sendable {
     private let lock = NSLock()
-    private var stored: String?
-    var value: String? {
+    private var stored: [String?] = []
+    var value: [String?] {
         get { lock.withLock { stored } }
         set { lock.withLock { stored = newValue } }
     }

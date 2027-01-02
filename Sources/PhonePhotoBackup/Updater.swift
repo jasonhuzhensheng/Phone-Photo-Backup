@@ -279,7 +279,7 @@ struct UpdateSheet: View {
             Text("You have the latest version.").foregroundStyle(.secondary)
         case .available(let offer):
             notes(offer)
-            if model.isBusy {
+            if model.isWorking {
                 Label("Finish or stop the current backup or import first.", systemImage: "exclamationmark.triangle")
                     .foregroundStyle(.orange)
             } else if offer.sha256 == nil {
@@ -324,10 +324,10 @@ struct UpdateSheet: View {
                 Spacer()
                 Button("Later") { updater.later() }.keyboardShortcut(.cancelAction)
                 Button(offer.sha256 == nil ? "Open Release Page" : "Install and Restart") {
-                    updater.install(offer, isBusy: model.isBusy)
+                    updater.install(offer, isBusy: model.isWorking)
                 }
                 .keyboardShortcut(.defaultAction)
-                .disabled(model.isBusy)
+                .disabled(model.isWorking)
             case .downloading:
                 Spacer()
                 Button("Cancel") { updater.cancelDownload() }.keyboardShortcut(.cancelAction)
