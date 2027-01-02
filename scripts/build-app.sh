@@ -41,6 +41,10 @@ if [[ "${1:-}" == "--install" ]]; then
   # Register again, otherwise `open -b <bundle id>` (how the MCP starts the app in the background) may not find it.
   /System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister -f "$DEST"
   echo "✔ Installed to /Applications/AI照片备份.app"
+  # 装完顺手打好安装包，不等人说「打包新版」
+  VER="$(/usr/libexec/PlistBuddy -c 'Print CFBundleShortVersionString' "$APP/Contents/Info.plist")"
+  ZIP="$ROOT/build/AI照片备份-$VER.zip"
+  rm -f "$ZIP" && ditto -c -k --keepParent "$APP" "$ZIP" && echo "✔ 安装包 $ZIP"
 else
   echo "✔ Built $ROOT/$APP"
 fi
