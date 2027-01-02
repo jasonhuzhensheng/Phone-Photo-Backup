@@ -275,7 +275,7 @@ final class DeviceBrowser: NSObject {
     /// An iPhone that auto-locks or is briefly unplugged drops its connection. Instead of failing,
     /// this waits until the phone is back and unlocked, rereads its file list and carries on.
     /// The wait ends only when the file arrives, the file is gone from the phone, or the task is
-    /// cancelled (the Stop button).
+    /// cancelled (the Stop button); for a file that broke the connection, see `ReconnectPatience`.
     /// If the connection goes away while this file is being read, it throws `ConnectionLost`,
     /// so that the file is put off and the others go on.
     func download(deviceID: String, path: String, size: Int64, into directory: URL) async throws -> URL {
@@ -340,6 +340,11 @@ final class DeviceBrowser: NSObject {
             if waitingSince == nil {
                 waitingSince = Date()
                 Self.log.notice("waiting for the device to reconnect or unlock")
+            }
+            if ReconnectPatience.isOver(waited: -waitingSince!.timeIntervalSinceNow,
+                                        breaks: lostReading[id]?[path] ?? 0) {
+                Self.log.notice("giving up waiting for a file that keeps breaking the connection")
+                throw ConnectionLost()
             }
             if let camera = cameras[id], case .connecting = device(id)?.state { openSession(camera) }
             try await Task.sleep(for: .milliseconds(500))

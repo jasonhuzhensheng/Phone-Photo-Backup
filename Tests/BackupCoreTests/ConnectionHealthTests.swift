@@ -26,6 +26,20 @@ import Testing
         #expect(order == ["a", "bad", "c", "bad", "bad"])
     }
 
+    @Test func onlyAFileThatKeepsBreakingTheConnectionIsNotWaitedForForever() {
+        #expect(!ReconnectPatience.isOver(waited: 86_400, breaks: 0))
+        #expect(!ReconnectPatience.isOver(waited: 599, breaks: 1))
+        #expect(ReconnectPatience.isOver(waited: 600, breaks: 1))
+        #expect(!ReconnectPatience.isOver(waited: 59, breaks: 2))
+        #expect(ReconnectPatience.isOver(waited: 60, breaks: 2))
+    }
+
+    @Test func hundredPercentOnlyWhenDone() {
+        #expect(wholePercent(158.68 / 158.71) == 99)
+        #expect(wholePercent(1) == 100)
+        #expect(wholePercent(0) == 0)
+    }
+
     @Test func knownCountSettlesAtOnceOthersWait() {
         #expect(FileListSettling.isSettled(count: 54_534, unchangedFor: 0, lastCount: 54_534))
         #expect(!FileListSettling.isSettled(count: 19_829, unchangedFor: 2, lastCount: 54_534))

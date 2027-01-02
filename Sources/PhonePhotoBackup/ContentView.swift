@@ -513,12 +513,12 @@ private struct StatusPanel: View {
             HStack {
                 Text("\(model.processedFiles.formatted()) of \((model.plan?.files.count ?? 0).formatted()) files")
                 Spacer()
-                Text(verbatim: model.fractionComplete.formatted(.percent.precision(.fractionLength(0))))
+                Text(verbatim: wholePercent(model.fractionComplete).formatted(.percent))
                     .monospacedDigit()
             }
             .font(.callout)
-            TimeLeftLine(left: model.timeLeft, paused: isPaused)
-            Text(verbatim: model.currentFile)
+            TimeLeftLine(left: model.timeLeft, paused: model.isWaitingForPhone)
+            Text(verbatim: model.isWaitingForPhone ? " " : model.currentFile) // already done: not what it waits for
                 .font(.caption)
                 .foregroundStyle(.secondary)
                 .lineLimit(1)
@@ -535,17 +535,10 @@ private struct StatusPanel: View {
         }
     }
 
-    /// The phone is locked or unplugged, so nothing moves and no finish time can be given.
-    private var isPaused: Bool {
-        guard case .device = model.source else { return false }
-        if case .ready = model.sourceDevice?.state { return false }
-        return true
-    }
-
     /// Said during a pause and after it: otherwise the cause looks like a fault of the app.
     @ViewBuilder private var cableNotice: some View {
         if case .device(let id) = model.source, let path = model.devices.lostReading[id]?.first(where: { $0.value > 1 })?.key {
-            Label("The phone breaks the connection when \((path as NSString).lastPathComponent) is read. It is not the cable: this file is left until last and the others go on.",
+            Label("The phone breaks the connection when \((path as NSString).lastPathComponent) is read. It is not the cable: this file is tried last, and the backup finishes without it if that does not work.",
                   systemImage: "doc.badge.clock")
                 .font(.caption).foregroundStyle(.orange)
                 .fixedSize(horizontal: false, vertical: true)
@@ -644,11 +637,11 @@ private struct ImportPanel: View {
                 HStack {
                     Text("Importing into Photos: \(model.importDone.formatted()) of \(model.importTotal.formatted())")
                     Spacer()
-                    Text(verbatim: model.importFraction.formatted(.percent.precision(.fractionLength(0))))
+                    Text(verbatim: wholePercent(model.importFraction).formatted(.percent))
                         .monospacedDigit()
                 }
                 .font(.callout)
-                TimeLeftLine(left: model.importTimeLeft)
+                TimeLeftLine(left: model.importTimeLeft, paused: model.importIsWaitingForPhone)
                 Text(verbatim: model.importFile)
                     .font(.caption)
                     .foregroundStyle(.secondary)
@@ -668,7 +661,7 @@ private struct TimeLeftLine: View {
         HStack {
             if let left {
                 if paused {
-                    Text("About \(left.durationText) left")
+                    Text("About \(left.durationText) left once the phone is back")
                 } else {
                     Text("About \(left.durationText) left, done around \(left.finishText)")
                     Spacer()

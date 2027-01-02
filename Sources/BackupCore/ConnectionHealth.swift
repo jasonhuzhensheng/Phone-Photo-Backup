@@ -30,6 +30,24 @@ public struct ConnectionLost: LocalizedError, Equatable {
     }
 }
 
+/// How long to wait for a phone that is locked or gone. Normally until the user is back; but a file
+/// that broke the connection is read last, and is not worth holding up the end of a backup. One
+/// break may have been a pulled cable, so that gets longer.
+public enum ReconnectPatience {
+    public static func isOver(waited: TimeInterval, breaks: Int) -> Bool {
+        switch breaks {
+        case ...0: false
+        case 1: waited >= 600
+        default: waited >= 60
+        }
+    }
+}
+
+/// A share of work as a whole percentage: 100 % only when everything is done.
+public func wholePercent(_ fraction: Double) -> Int {
+    fraction >= 1 ? 100 : min(99, max(0, Int((fraction * 100).rounded(.down))))
+}
+
 /// Hands out items in order. An item whose reading broke the connection waits until all the
 /// others are done, so it cannot hold them up, and is given up after a few tries.
 public struct PatientQueue<Item> {

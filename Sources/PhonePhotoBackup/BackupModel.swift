@@ -206,6 +206,23 @@ final class BackupModel {
         return plan.files.isEmpty ? 1 : Double(processedFiles) / Double(plan.files.count)
     }
 
+    /// The phone is locked or unplugged, so nothing moves and no finish time can be given.
+    var isWaitingForPhone: Bool {
+        guard case .device(let id) = source else { return false }
+        return !isReady(id)
+    }
+
+    /// The same for an import that reads the phone itself.
+    var importIsWaitingForPhone: Bool {
+        guard case .phone(let id, _)? = currentImport?.work else { return false }
+        return !isReady(id)
+    }
+
+    private func isReady(_ id: String) -> Bool {
+        if case .ready = devices.device(id)?.state { return true }
+        return false
+    }
+
     var importFraction: Double { importTotal > 0 ? Double(importDone) / Double(importTotal) : 0 }
 
     // MARK: Folder selection

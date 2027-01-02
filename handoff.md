@@ -8,6 +8,7 @@ Phone Photo Backup 是 macOS 原生应用（Swift 6 + SwiftUI，macOS 14+），�
 
 ## 已完成与验证
 
+- 只剩弄断连接的文件时不再干等（2027-01-01，2.14.4）：`ReconnectPatience` 规定等手机解锁或重连的上限：弄断过 2 次的文件 1 分钟，1 次的 10 分钟，其余照旧一直等；到时抛 `ConnectionLost`，由 `PatientQueue` 计次，满 3 次记失败，备份照常结束并开始导入。没做完时百分比最高 99%（`wholePercent`）；手机锁着或没连上时不写预计完成时间。
 - 弄断连接的文件留到最后（2027-01-01，2.14.3，更正下一条）：实测有的文件一读，手机就自己断开 USB，换线没用，2.14.2 会卡在它上面反复重试。现在读取出错后最多等 4 秒看是否断线，断了就抛 `ConnectionLost`，由 `PatientQueue` 放到最后，每个文件总共最多 3 次，满了才记失败；备份和直接导入都这样。同一文件弄断 2 次，窗口点名这个文件，不再劝换线；MCP 状态里是 `files_that_break_the_connection`。下一条里的 `DownloadRetry` 和掉线上限 12 次已去掉。真手机上的恢复未验。
 - 手机频繁掉线时更稳（2027-01-01，2.14.2）：实测一次备份 1 小时内 USB 硬件层断开 18 次（系统日志 `hardware connection lost`、`port is powering off`），不是 App 关的会话。改动：掉线不再算文件失败（`DownloadRetry`，掉线上限 12 次、真失败 5 次）；重连后文件数回到上次的数就立即继续，不再等 8 秒（`FileListSettling`）；读列表时每秒最多数两次；10 分钟内掉 3 次就在窗口里提示换线换口（`ConnectionDrops`）。真机上的恢复时间未量。
 - 照片图库一键去重（2027-01-01，2.14.0，2.14.1 起按文件大小排，分支 `feature/mcp`，见 D015）：`LibraryDuplicates`（判断规则，有单元测试）、`LibraryDedupe`（读图库、比对、删除）、`DuplicatesView`（窗口，⇧⌘D）、MCP 工具 `find_duplicates`。真图库上的删除待用户验收。

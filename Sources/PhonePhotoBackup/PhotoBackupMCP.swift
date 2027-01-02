@@ -435,8 +435,10 @@ extension BackupModel {
         }
     }
 
-    private func mcpTimeLeft(_ timeLeft: TimeLeft?) -> [String: Any] {
+    private func mcpTimeLeft(_ timeLeft: TimeLeft?, paused: Bool) -> [String: Any] {
         guard let timeLeft else { return ["time_left": "正在估算"] }
+        // No finish time while nothing moves.
+        if paused { return ["waiting_for_phone": true, "time_left_minutes": Int(timeLeft.seconds / 60)] }
         var out: [String: Any] = ["time_left_minutes": Int(timeLeft.seconds / 60), "estimated_finish": timeLeft.finishText]
         if let speed = timeLeft.bytesPerSecond { out["speed"] = Self.bytes(Int64(speed)) + "/s" }
         return out
@@ -463,14 +465,14 @@ extension BackupModel {
         if phase == .backingUp, let plan {
             var progress: [String: Any] = ["files_done": processedFiles, "files_total": plan.files.count,
                                "bytes_done": Self.bytes(processedBytes), "bytes_total": Self.bytes(plan.totalBytes),
-                               "percent": Int(fractionComplete * 100), "current_file": currentFile,
+                               "percent": wholePercent(fractionComplete), "current_file": currentFile,
                                "continuing_interrupted": isResuming]
-            progress.merge(mcpTimeLeft(timeLeft)) { $1 }
+            progress.merge(mcpTimeLeft(timeLeft, paused: isWaitingForPhone)) { $1 }
             out["progress"] = progress
         }
         if let currentImport {
             out["import_progress"] = (["name": currentImport.name, "stage": "\(importStage)", "done": importDone,
-                                       "total": importTotal] as [String: Any]).merging(mcpTimeLeft(importTimeLeft)) { $1 }
+                                       "total": importTotal] as [String: Any]).merging(mcpTimeLeft(importTimeLeft, paused: importIsWaitingForPhone)) { $1 }
             if !importQueue.isEmpty { out["import_queue"] = importQueue.map(\.name) }
         }
         let waiting = unfinishedImports.filter { !isRunningOrQueued($0) }

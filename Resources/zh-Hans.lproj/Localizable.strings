@@ -28,7 +28,7 @@
 "Keep the phone unlocked and connected until the backup finishes." = "备份完成前请保持手机解锁并连接。";
 "Paused: the phone is locked. Unlock it to continue." = "已暂停：手机已锁定，解锁后自动继续。";
 "The USB connection dropped %lld times in the last 10 minutes. Try another cable or another port on the Mac; the backup goes on by itself." = "USB 连接 10 分钟内断开了 %lld 次。请换一根线，或换到 Mac 的另一个接口；接上后会自动接着备份。";
-"The phone breaks the connection when %@ is read. It is not the cable: this file is left until last and the others go on." = "一读 %@，手机就自己断开连接。不是线的问题：这个文件留到最后再试，其他文件照常备份。";
+"The phone breaks the connection when %@ is read. It is not the cable: this file is tried last, and the backup finishes without it if that does not work." = "一读 %@，手机就自己断开连接。不是线的问题：这个文件留到最后再试，还不行就跳过它，备份照常完成。";
 "The phone breaks the connection each time this file is read. Send it to the Mac with AirDrop instead." = "每次读这个文件，手机都会断开连接。请改用隔空投送把它传到 Mac。";
 "Paused: reconnecting to the phone…" = "已暂停：正在重新连接手机…";
 "Paused: the phone was disconnected. Reconnect and unlock it to continue." = "已暂停：手机已断开。重新连接并解锁后自动继续。";
@@ -278,7 +278,7 @@
 "Mark" = "勾选";
 "Unmark" = "取消勾选";
 "Show Full Size" = "查看大图";
-"About %@ left" = "大约还要 %@";
+"About %@ left once the phone is back" = "手机连上并解锁后，大约还要 %@";
 "About %@ left, done around %@" = "大约还要 %1$@，预计 %2$@ 完成";
 "Estimating the time left…" = "正在估算剩余时间…";
 "%@/s" = "%@/秒";
