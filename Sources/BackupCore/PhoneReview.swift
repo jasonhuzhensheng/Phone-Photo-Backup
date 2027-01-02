@@ -15,8 +15,16 @@ public struct PhoneItem: Sendable, Hashable, Identifiable {
     public init(relativePath: String, size: Int64, date: Date?, duration: Double? = nil) {
         self.relativePath = relativePath
         self.size = size
-        self.date = date
-        self.duration = duration
+        self.date = date?.usable
+        self.duration = duration.flatMap { $0.isFinite ? $0 : nil }
+    }
+}
+
+extension Date {
+    /// Nil for a time no calendar can show (not a number, infinite, outside the years 1 to 9999).
+    /// A phone can report one for a file with a damaged date; turning it into whole seconds crashes.
+    public var usable: Date? {
+        (-62_135_596_800.0...253_402_300_799.0).contains(timeIntervalSince1970) ? self : nil
     }
 }
 

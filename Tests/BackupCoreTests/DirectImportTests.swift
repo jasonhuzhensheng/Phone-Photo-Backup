@@ -27,6 +27,24 @@ import Testing
         #expect(library.contains(filename: "NEW_1.JPG", date: base.addingTimeInterval(100)))
     }
 
+    /// 2.14.5 crashed here: a phone file came with a date that is not a real time.
+    @Test func unusableDatesCountAsNoDateInsteadOfCrashing() {
+        let good = Date(timeIntervalSince1970: 1_700_000_000)
+        let bad = [Double.nan, .infinity, -.infinity, 1e19, -1e19, 9.3e18].map { Date(timeIntervalSinceReferenceDate: $0) }
+        let library = TimeIndexedLibrary(dates: bad + [good], ids: (0...bad.count).map { "id-\($0)" }) { _ in "IMG_1.HEIC" }
+        var index = LibraryIndex()
+        index.add(filename: "IMG_1.HEIC", date: good)
+        for date in bad {
+            #expect(!library.contains(filename: "IMG_1.HEIC", date: date))
+            #expect(library.uniqueMatch(filename: "IMG_1.HEIC", date: date) == nil)
+            #expect(!index.contains(filename: "IMG_1.HEIC", date: date))
+            library.add(filename: "IMG_2.HEIC", date: date)
+            #expect(PhoneItem(relativePath: "DCIM/IMG_1.HEIC", size: 1, date: date, duration: .nan).date == nil)
+        }
+        #expect(library.contains(filename: "IMG_1.HEIC", date: good))
+        #expect(PhoneItem(relativePath: "DCIM/IMG_1.HEIC", size: 1, date: good).date == good)
+    }
+
     @Test func phoneFilesArePairedIntoLivePhotosAndRecorded() throws {
         let day = Date(timeIntervalSince1970: 1_700_000_000)
         let items = [

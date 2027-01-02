@@ -59,7 +59,7 @@ enum PhotoLibraryImporter {
         var result: [String: String] = [:]
         for item in items {
             try Task.checkCancellation()
-            guard let date = item.date else { continue }
+            guard let date = item.date?.usable else { continue }
             let options = PHFetchOptions()
             options.includeHiddenAssets = true
             options.predicate = NSPredicate(format: "creationDate >= %@ AND creationDate <= %@",

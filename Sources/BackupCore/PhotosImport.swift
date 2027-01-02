@@ -240,7 +240,7 @@ public struct LibraryIndex: Sendable {
     public init() {}
 
     public mutating func add(filename: String, date: Date?, id: String? = nil) {
-        guard let date else { return }
+        guard let date = date?.usable else { return }
         entriesByStem[Self.stem(filename), default: []].append(Entry(date: date, id: id))
         count += 1
     }
@@ -250,7 +250,7 @@ public struct LibraryIndex: Sendable {
     /// metadata often has no time zone). Without a date nothing matches, so a photo is imported
     /// rather than wrongly skipped.
     public func contains(filename: String, date: Date?) -> Bool {
-        guard let date, let entries = entriesByStem[Self.stem(filename)] else { return false }
+        guard let date = date?.usable, let entries = entriesByStem[Self.stem(filename)] else { return false }
         return entries.contains { Self.sameMoment(date, $0.date) }
     }
 
@@ -258,7 +258,7 @@ public struct LibraryIndex: Sendable {
     /// seconds (no time-zone allowance). Nil when there is none or more than one, so deleting
     /// never guesses.
     public func uniqueMatch(filename: String, date: Date?) -> String? {
-        guard let date, let entries = entriesByStem[Self.stem(filename)] else { return nil }
+        guard let date = date?.usable, let entries = entriesByStem[Self.stem(filename)] else { return nil }
         let matches = entries.filter { abs($0.date.timeIntervalSince(date)) <= 2 }
         guard matches.count == 1 else { return nil }
         return matches[0].id

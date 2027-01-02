@@ -19,6 +19,7 @@ public final class TimeIndexedLibrary: @unchecked Sendable {
 
     public init(dates: [Date?], ids: [String], name: @escaping NameLookup) {
         precondition(dates.count == ids.count)
+        let dates = dates.map { $0?.usable }
         self.dates = dates
         self.ids = ids
         self.name = name
@@ -37,7 +38,7 @@ public final class TimeIndexedLibrary: @unchecked Sendable {
     /// Same rule as `LibraryIndex.contains`: same name stem, time within two seconds, allowing a
     /// whole-hour time-zone shift of up to 14 hours.
     public func contains(filename: String, date: Date?) -> Bool {
-        guard let date else { return false }
+        guard let date = date?.usable else { return false }
         if added.contains(filename: filename, date: date) { return true }
         let stem = LibraryIndex.stem(filename)
         for hours in -14...14 {
@@ -49,7 +50,7 @@ public final class TimeIndexedLibrary: @unchecked Sendable {
 
     /// Same rule as `LibraryIndex.uniqueMatch`: one item with the same stem within two seconds.
     public func uniqueMatch(filename: String, date: Date?) -> String? {
-        guard let date else { return nil }
+        guard let date = date?.usable else { return nil }
         let stem = LibraryIndex.stem(filename)
         let matches = candidates(around: date.timeIntervalSince1970).filter { stemOf($0) == stem }
         return matches.count == 1 ? ids[matches[0]] : nil

@@ -105,7 +105,7 @@ public enum LibraryDuplicates {
             self.isLive = isLive
             self.width = width
             self.height = height
-            tenths = isVideo ? Int((duration * 10).rounded()) : 0
+            tenths = isVideo ? Int(exactly: (duration * 10).rounded()) ?? 0 : 0
         }
     }
 
