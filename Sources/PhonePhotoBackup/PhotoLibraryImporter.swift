@@ -113,7 +113,7 @@ enum PhotoLibraryImporter {
     }
 
     /// PhotoKit has no public size; `fileSize` is what it keeps on the resource. 0 if that goes away.
-    private static func size(of resource: PHAssetResource) -> Int64 {
+    static func size(of resource: PHAssetResource) -> Int64 {
         guard resource.responds(to: NSSelectorFromString("fileSize")) else { return 0 }
         return (resource.value(forKey: "fileSize") as? NSNumber)?.int64Value ?? 0
     }

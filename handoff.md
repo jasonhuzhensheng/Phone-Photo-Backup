@@ -8,6 +8,8 @@ Phone Photo Backup 是 macOS 原生应用（Swift 6 + SwiftUI，macOS 14+），�
 
 ## 已完成与验证
 
+- 照片图库一键去重（2027-01-01，2.14.0，分支 `feature/mcp`，见 D015）：`LibraryDuplicates`（判断规则，有单元测试）、`LibraryDedupe`（读图库、比对、删除）、`DuplicatesView`（窗口，⇧⌘D）、MCP 工具 `find_duplicates`。真图库上的删除待用户验收。
+
 - 剩余时间和断点续传（2027-01-01，2.11.0，分支 `feature/mcp`，见 D014）：备份和导入显示大约还要多久、几点完成、速度；应用或硬盘中途断开后，重开或重新接上会自动接着备，已存的不再读。`swift test` 64 项通过。测试版验证结果见工作日志。真机续传未验证。
 
 - 网关合规（2026-12-13）：McpKit.swift 换成最新版（读网关口令登记、直连兜底；本项目 Swift 6 严格并发，`LineReader` 加了 `@unchecked Sendable`），`--mcp` 启动时自动登记到网关（uses 为空）；三个工具 `_meta.capability` 写了「看备份状态」「找照片」「开始备份」，`start_backup` 保留先预览、带 confirm 才开始；菜单「接入 Claude（MCP）…」改为登记到网关（`McpKit.installGateway`）。已重新打包装到「应用程序」，`--mcp` 握手和 tools/list 实测正常。

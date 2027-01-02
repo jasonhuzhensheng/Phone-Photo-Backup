@@ -105,10 +105,9 @@ final class LibraryVideoBrowser {
         }
     }
 
-    /// Moves videos to Recently Deleted and remembers them in the backup location, so that
+    /// Moves videos to Recently Deleted and records them, so that
     /// importing a backup or an old phone later does not bring them back.
-    func delete(_ list: [LibraryVideo], recordIn destination: URL?,
-                note: (@escaping (ImportLedger) -> ImportLedger) -> Void) async {
+    func delete(_ list: [LibraryVideo], record: ([(filename: String, date: Date?)]) throws -> Void) async {
         guard !deleting, !list.isEmpty else { return }
         deleting = true
         deleteResult = nil
@@ -128,13 +127,8 @@ final class LibraryVideoBrowser {
         selection.subtract(gone)
         videos.removeAll { gone.contains($0.id) }
         deleteResult = (list.count, list.reduce(0) { $0 + $1.size })
-        guard let destination else { return }
         do {
-            var ledger = try ImportLedger.load(from: destination)
-            let items = list.map { (filename: $0.filename, date: $0.date) }
-            ledger.markDeleted(items)
-            note { var l = $0; l.markDeleted(items); return l }
-            try ledger.write(to: destination)
+            try record(list.map { (filename: $0.filename, date: $0.date) })
         } catch {
             deleteError = error.localizedDescription
             ErrorReport.note("记录已删除的图库视频", error)
@@ -258,7 +252,7 @@ struct LibraryVideosView: View {
 
     private func delete(_ videos: [LibraryVideo]) {
         guard canDelete else { return }
-        Task { await browser.delete(videos, recordIn: model.destinationURL) { model.noteDeletion($0) } }
+        Task { await browser.delete(videos) { try model.recordDeletion($0) } }
     }
 
     private var footer: some View {

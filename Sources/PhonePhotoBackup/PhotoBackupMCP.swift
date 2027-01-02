@@ -103,6 +103,17 @@ enum PhotoBackupMCP {
                              "what": .string("停哪个：backup 备份，import 导入；两个都在跑时必须给")],
                 readOnly: false,
                 run: stopBackup),
+            McpTool(
+                name: "find_duplicates",
+                description: """
+                在系统「照片」图库里找重复的照片和视频：逐字节相同的算确定重复；大小、尺寸、时间都一样但原件只在 iCloud、\
+                没法比对的单独计数。图库大时要查几分钟：第一次调用开始查并返回进度，过一会儿再调看结果。\
+                只查不删，删除只能由用户在 App 的「重复的照片和视频」窗口里点。需要 App 运行，没开会在后台打开。
+                """,
+                properties: ["rescan": .boolean("true 重新查一遍；默认用上次的结果"),
+                             "limit": .integer("列出最大的几组，默认 20，最多 200")],
+                meta: ["capability": "找重复照片"],
+                run: findDuplicates),
         ]
     }
 
@@ -231,6 +242,15 @@ enum PhotoBackupMCP {
         if let what = args.string("what") { body["what"] = what }
         guard let reply = McpKit.http(port: port, "/stop", body: body, timeout: 10) else {
             return .fail("「AI照片备份」App 没在运行，没有可停的备份。")
+        }
+        if let error = reply["error"] as? String { return .fail(error) }
+        return .json(reply)
+    }
+
+    static func findDuplicates(_ args: McpArgs) -> McpResult {
+        let body: [String: Any] = ["rescan": args.bool("rescan") ?? false, "limit": args.int("limit") ?? 20]
+        guard let reply = request("/duplicates", body: body, timeout: 30) else {
+            return .fail("连不上「AI照片备份」App。")
         }
         if let error = reply["error"] as? String { return .fail(error) }
         return .json(reply)
@@ -392,6 +412,7 @@ final class LocalAPI {
         case ("GET", "/status"): return model.mcpStatus()
         case ("POST", "/backup"): return await model.mcpBackup(body)
         case ("POST", "/stop"): return model.mcpStop(body)
+        case ("POST", "/duplicates"): return DuplicateBrowser.shared.mcp(body)
         default: return ["error": "没有这个接口"]
         }
     }

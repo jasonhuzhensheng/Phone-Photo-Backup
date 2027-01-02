@@ -228,8 +228,9 @@ struct MediaPreviewSheet: View {
     private var sourceNote: LocalizedStringKey {
         if item.assetID != nil {
             switch media {
-            case .loading: return "Loading from Photos… A video kept only in iCloud is downloaded first."
-            case .video, .image: return "Playing from your Photos library."
+            case .loading: return "Loading from Photos… An original kept only in iCloud is downloaded first."
+            case .video: return "Playing from your Photos library."
+            case .image: return "Shown from your Photos library."
             case .failed: break
             }
         }
@@ -265,6 +266,12 @@ struct MediaPreviewSheet: View {
         media = .loading
         if let assetID = item.assetID {
             do {
+                if !item.isVideo {
+                    let image = try await PhotoLibraryImporter.image(of: assetID)
+                    guard !Task.isCancelled else { return }
+                    media = .image(image, fromBackup: false)
+                    return
+                }
                 let player = AVPlayer(playerItem: try await PhotoLibraryImporter.playerItem(of: assetID))
                 guard !Task.isCancelled else { return }
                 media = .video(player, loader: nil, fromBackup: false)

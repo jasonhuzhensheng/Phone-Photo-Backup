@@ -41,6 +41,8 @@ struct ContentView: View {
         .task {
             SelfCheck.runIfRequested(model: model) { openWindow(id: BackupVideosView.windowID) } openLibrary: {
                 openWindow(id: LibraryVideosView.windowID)
+            } openDuplicates: {
+                openWindow(id: DuplicatesView.windowID)
             } openPhones: {
                 openWindow(id: PhonesView.windowID)
             }
@@ -160,6 +162,15 @@ struct ContentView: View {
     }
 
     private var actions: some View {
+        ViewThatFits(in: .horizontal) {
+            actionRow(compact: false)
+            actionRow(compact: true)
+        }
+        .controlSize(.large)
+    }
+
+    /// In a narrow window the lists go into one menu, so the main buttons are never cut off.
+    private func actionRow(compact: Bool) -> some View {
         HStack {
             Group {
                 if model.importToPhotos {
@@ -176,9 +187,20 @@ struct ContentView: View {
                 Button("Stop", role: .cancel) { model.cancel() }
                     .keyboardShortcut(.cancelAction)
             default:
-                OpenPhonesButton()
-                OpenLibraryVideosButton()
-                OpenBackupVideosButton()
+                if compact {
+                    Menu("More") {
+                        OpenDuplicatesButton()
+                        OpenLibraryVideosButton()
+                        OpenBackupVideosButton()
+                        OpenPhonesButton()
+                    }
+                    .fixedSize()
+                } else {
+                    OpenPhonesButton()
+                    OpenDuplicatesButton()
+                    OpenLibraryVideosButton()
+                    OpenBackupVideosButton()
+                }
                 Menu("Import into Photos") {
                     Button("Import This Phone Directly (No Backup)…") { model.importPhoneDirectly() }
                         .disabled(!model.canImportPhone)
@@ -196,7 +218,6 @@ struct ContentView: View {
                     .keyboardShortcut(model.canStart ? .defaultAction : nil)
             }
         }
-        .controlSize(.large)
     }
 }
 

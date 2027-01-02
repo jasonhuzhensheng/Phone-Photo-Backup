@@ -1009,7 +1009,7 @@ final class BackupModel {
 
     /// Something was deleted from Photos and written to the import record. The running import
     /// writes its own copy of that record later and must not lose the note.
-    func noteDeletion(_ change: @escaping (ImportLedger) -> ImportLedger) {
+    private func noteDeletion(_ change: @escaping (ImportLedger) -> ImportLedger) {
         if isImporting { deletedMeanwhile.append(change) }
     }
 
@@ -1023,6 +1023,30 @@ final class BackupModel {
     /// imports from backups), otherwise the app's own folder in Application Support.
     private func importRecordFolder() throws -> URL {
         if let destinationURL { return destinationURL }
+        return try localRecordFolder()
+    }
+
+    /// Records items deleted from Photos in a library list, so no later import brings them back.
+    /// Always kept on this Mac; also in the backup location when that can be written (the drive may
+    /// not be connected). Imports read both.
+    func recordDeletion(_ items: [(filename: String, date: Date?)]) throws {
+        noteDeletion { var ledger = $0; ledger.markDeleted(items); return ledger }
+        func add(to folder: URL) throws {
+            var ledger = try ImportLedger.load(from: folder)
+            ledger.markDeleted(items)
+            try ledger.write(to: folder)
+        }
+        if let destinationURL { try? add(to: destinationURL) }
+        try add(to: localRecordFolder())
+    }
+
+    /// Deleted items from the import record in use and from the one on this Mac.
+    private func deletedItems(_ ledger: ImportLedger) -> [ImportLedger.DeletedItem] {
+        let local = (try? localRecordFolder()).flatMap { try? ImportLedger.load(from: $0) }
+        return (ledger.deletedItems ?? []) + (local?.deletedItems ?? [])
+    }
+
+    private func localRecordFolder() throws -> URL {
         let folder = try FileManager.default.url(for: .applicationSupportDirectory, in: .userDomainMask,
                                                  appropriateFor: nil, create: true)
             .appendingPathComponent("Phone Photo Backup", isDirectory: true)
@@ -1072,7 +1096,7 @@ final class BackupModel {
                 }
                 importStage = .checkingLibrary
                 let library = await Task.detached(priority: .userInitiated) { PhotoLibraryImporter.libraryLookup() }.value
-                ledger.deletedItems?.forEach { library.add(filename: $0.filename, date: $0.date) }
+                deletedItems(ledger).forEach { library.add(filename: $0.filename, date: $0.date) }
                 importStage = .importing
                 importTotal = todo.count
                 startImportClock(files: todo.count, bytes: todo.reduce(0) { $0 + $1.size }, rateKey: "importRate2.device")
@@ -1236,7 +1260,7 @@ final class BackupModel {
                 noteImportStarted(folders, at: started)
                 importStage = .checkingLibrary
                 let index = await Task.detached(priority: .userInitiated) { PhotoLibraryImporter.libraryLookup() }.value
-                ledger.deletedItems?.forEach { index.add(filename: $0.filename, date: $0.date) }
+                deletedItems(ledger).forEach { index.add(filename: $0.filename, date: $0.date) }
                 importStage = .importing
                 importTotal = plan.items.count
                 startImportClock(files: plan.items.count, bytes: plan.totalBytes, rateKey: "importRate2.backup")

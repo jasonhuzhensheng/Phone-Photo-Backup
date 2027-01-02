@@ -345,6 +345,7 @@ private struct FolderRow: View {
 struct VideoRow: View {
     let filename: String
     var isLivePhotoVideo = false
+    var isVideo = true
     let details: String
     let size: Int64
     let thumbnail: NSImage?
@@ -363,19 +364,21 @@ struct VideoRow: View {
                     if let thumbnail {
                         Image(nsImage: thumbnail).resizable().scaledToFill()
                     } else {
-                        Image(systemName: "video").font(.title2).foregroundStyle(.secondary)
+                        Image(systemName: isVideo ? "video" : "photo").font(.title2).foregroundStyle(.secondary)
                     }
-                    Image(systemName: "play.circle.fill")
-                        .font(.system(size: 30))
-                        .symbolRenderingMode(.palette)
-                        .foregroundStyle(.white, .black.opacity(0.45))
+                    if isVideo {
+                        Image(systemName: "play.circle.fill")
+                            .font(.system(size: 30))
+                            .symbolRenderingMode(.palette)
+                            .foregroundStyle(.white, .black.opacity(0.45))
+                    }
                 }
                 .frame(width: 160, height: 90)
                 .clipShape(RoundedRectangle(cornerRadius: 6))
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .help("Play this video")
+            .help(isVideo ? "Play this video" : "Show this photo")
 
             VStack(alignment: .leading, spacing: 4) {
                 HStack(spacing: 6) {

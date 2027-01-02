@@ -62,6 +62,8 @@ struct PhonePhotoBackupApp: App {
                     .keyboardShortcut("p", modifiers: [.command, .shift])
                 OpenLibraryVideosButton(title: "Videos in Photos…")
                     .keyboardShortcut("l", modifiers: [.command, .shift])
+                OpenDuplicatesButton(title: "Remove Duplicates from Photos…")
+                    .keyboardShortcut("d", modifiers: [.command, .shift])
                 Button("Stop") { if model.isBusy { model.cancel() } else { model.stopImport() } }
                     .keyboardShortcut(".")
                     .disabled(!model.isWorking)
@@ -82,6 +84,12 @@ struct PhonePhotoBackupApp: App {
                 .environment(model)
         }
         .defaultSize(width: 900, height: 720)
+
+        Window("Duplicates in Photos", id: DuplicatesView.windowID) {
+            DuplicatesView()
+                .environment(model)
+        }
+        .defaultSize(width: 960, height: 760)
 
         Window("Phones Backed Up", id: PhonesView.windowID) {
             PhonesView()

@@ -15,13 +15,14 @@ enum SelfCheck {
 
     static func runIfRequested(model: BackupModel, openVideos: @escaping @MainActor () -> Void,
                                openLibrary: @escaping @MainActor () -> Void,
+                               openDuplicates: @escaping @MainActor () -> Void,
                                openPhones: @escaping @MainActor () -> Void) {
         guard let directory else { return }
         let output = URL(fileURLWithPath: directory)
         Task { @MainActor in
             try? await Task.sleep(for: .seconds(1))
             snapshot(output.appendingPathComponent("1-initial.png"))
-            let checks = await model.checkPhoneEvents()
+            let checks = await model.checkPhoneEvents() + DuplicateBrowser.shared.selfChecks()
             try? checks.joined(separator: "\n").write(to: output.appendingPathComponent("0-phone-events.txt"), atomically: true, encoding: .utf8)
             model.scan()
             await waitUntil { model.phase != .scanning }
@@ -45,11 +46,21 @@ enum SelfCheck {
             openLibrary()
             try? await Task.sleep(for: .seconds(2))
             snapshot(output.appendingPathComponent("4b-library-videos.png"), windowID: LibraryVideosView.windowID)
+            openDuplicates()
+            try? await Task.sleep(for: .seconds(2))
+            snapshot(output.appendingPathComponent("4e-duplicates.png"), windowID: DuplicatesView.windowID)
             model.showSamplePhones()
             openPhones()
             try? await Task.sleep(for: .seconds(2))
             snapshot(output.appendingPathComponent("4c-phones.png"), windowID: PhonesView.windowID)
             snapshot(output.appendingPathComponent("4d-phone-done.png"), windowID: "main")
+            if let main = NSApp.windows.first(where: { $0.identifier?.rawValue.contains("main") == true }) {
+                let frame = main.frame
+                main.setFrame(NSRect(origin: frame.origin, size: NSSize(width: 620, height: frame.height)), display: true)
+                try? await Task.sleep(for: .seconds(1))
+                snapshot(output.appendingPathComponent("4f-narrow.png"), windowID: "main")
+                main.setFrame(frame, display: true)
+            }
             let review = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 860, height: 1100), styleMask: [.titled],
                                   backing: .buffered, defer: false)
             review.isReleasedWhenClosed = false
