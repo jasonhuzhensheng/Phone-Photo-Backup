@@ -486,7 +486,10 @@ private struct StatusPanel: View {
                             Divider()
                             PhoneCard(phone: phone)
                         }
-                        if model.autoStart, case .device = model.source {
+                        if case .device = model.source, model.report?.cancelled != true, model.sourcePhone?.hasErrors == true {
+                            Label("Some files are still missing. Do not erase or sell this phone until you have them.", systemImage: "exclamationmark.triangle.fill")
+                                .foregroundStyle(.orange)
+                        } else if model.autoStart, case .device = model.source {
                             Label("Done. You can unplug this phone and connect the next one.", systemImage: "arrow.triangle.2.circlepath")
                                 .foregroundStyle(.secondary)
                         }
@@ -803,7 +806,6 @@ struct DeletionSummary: View {
 }
 
 private struct ImportSummary: View {
-    @State private var showErrors = false
     let result: BackupModel.ImportReport
 
     var body: some View {
@@ -821,15 +823,7 @@ private struct ImportSummary: View {
                 Spacer()
             }
             if !result.errors.isEmpty {
-                DisclosureGroup("Show errors", isExpanded: $showErrors) {
-                    ScrollView {
-                        Text(verbatim: result.errors.joined(separator: "\n"))
-                            .font(.caption.monospaced())
-                            .textSelection(.enabled)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                    }
-                    .frame(maxHeight: 120)
-                }
+                ErrorList(errors: result.errors)
             }
         }
     }
@@ -857,7 +851,6 @@ private struct ImportSummary: View {
 
 private struct ReportSummary: View {
     @Environment(BackupModel.self) private var model
-    @State private var showErrors = false
     let report: BackupReport
 
     var body: some View {
@@ -879,15 +872,7 @@ private struct ReportSummary: View {
                 Button("Show in Finder") { model.revealBackupFolder() }
             }
             if !report.errors.isEmpty {
-                DisclosureGroup("Show errors", isExpanded: $showErrors) {
-                    ScrollView {
-                        Text(verbatim: report.errors.joined(separator: "\n"))
-                            .font(.caption.monospaced())
-                            .textSelection(.enabled)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                    }
-                    .frame(maxHeight: 120)
-                }
+                ErrorList(errors: report.errors)
             }
         }
     }
@@ -910,5 +895,29 @@ private struct ReportSummary: View {
             Text(label).font(.caption).foregroundStyle(.secondary)
             Text(verbatim: value).font(.title3.monospacedDigit())
         }
+    }
+}
+
+/// What went wrong, file by file. A few errors are shown right away; a long list opens on demand.
+private struct ErrorList: View {
+    let errors: [String]
+    @State private var showErrors = false
+
+    var body: some View {
+        if errors.count <= 3 {
+            text
+        } else {
+            DisclosureGroup("Show errors", isExpanded: $showErrors) {
+                ScrollView { text }.frame(maxHeight: 120)
+            }
+        }
+    }
+
+    private var text: some View {
+        Text(verbatim: errors.joined(separator: "\n"))
+            .font(.caption.monospaced())
+            .textSelection(.enabled)
+            .fixedSize(horizontal: false, vertical: true)
+            .frame(maxWidth: .infinity, alignment: .leading)
     }
 }

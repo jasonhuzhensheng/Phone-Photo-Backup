@@ -105,6 +105,10 @@ public struct BackupReport: Sendable {
     public var errors: [String] = []
     /// True when the user stopped the backup before every file was processed.
     public var cancelled = false
+
+    public init(backupDirectory: URL) {
+        self.backupDirectory = backupDirectory
+    }
 }
 
 public typealias BackupProgress = @Sendable (_ index: Int, _ total: Int, _ file: PlannedFile, _ outcome: FileOutcome) -> Void

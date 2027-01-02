@@ -63,6 +63,11 @@ enum SelfCheck {
             openPhones()
             try? await Task.sleep(for: .seconds(2))
             snapshot(output.appendingPathComponent("4c-phones.png"), windowID: PhonesView.windowID)
+            model.showSampleMissingFile()
+            try? await Task.sleep(for: .milliseconds(400))
+            snapshot(output.appendingPathComponent("4f-missing-file.png"), windowID: "main")
+            model.showSamplePhones()
+            try? await Task.sleep(for: .milliseconds(400))
             snapshot(output.appendingPathComponent("4d-phone-done.png"), windowID: "main")
             if let main = NSApp.windows.first(where: { $0.identifier?.rawValue.contains("main") == true }) {
                 let frame = main.frame

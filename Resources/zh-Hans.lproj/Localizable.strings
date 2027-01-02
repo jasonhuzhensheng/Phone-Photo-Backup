@@ -93,6 +93,7 @@
 "Import into Photos" = "导入“照片”";
 "Add all backups in the backup location to Photos, skipping duplicates" = "把备份位置里的所有备份导入“照片”，跳过重复项";
 "Import All Backups into Photos…" = "把所有备份导入“照片”…";
+"Some files are still missing. Do not erase or sell this phone until you have them." = "还有文件没备份到。补上之前，先别抹掉或卖掉这部手机。";
 "Done. You can unplug this phone and connect the next one." = "完成。可以拔下这部手机，接上下一部。";
 "Finding photos and videos to import…" = "正在查找要导入的照片和视频…";
 "Checking which photos are already in Photos…" = "正在检查哪些照片已经在“照片”里…";

@@ -1411,6 +1411,7 @@ final class BackupModel {
 
     /// Self-check only: made-up phones for the window pictures.
     func showSamplePhones() {
+        report = nil
         guard isSelfCheck else { return }
         let day = Date(timeIntervalSince1970: 1_798_800_000)
         var done = PhoneRecord(id: "sample-1", name: "iPhone A"), behind = PhoneRecord(id: "sample-2", name: "iPhone B")
@@ -1424,6 +1425,19 @@ final class BackupModel {
         phones = [done, behind, partial]
         source = .device(done.id)
         phase = .idle
+    }
+
+    /// Self-check only: a finished backup with one file that could not be read.
+    func showSampleMissingFile() {
+        guard isSelfCheck else { return }
+        var phone = PhoneRecord(id: "sample-4", name: "iPhone C"), made = BackupReport(backupDirectory: URL(fileURLWithPath: "/nowhere/C_backup"))
+        phone.noteBackup(folder: "/nowhere/C_backup", files: 8000, bytes: 52_000_000_000, copied: 8000, errors: 1)
+        made.unchanged = 8000
+        made.errors = ["DCIM/100APPLE/IMG_0042.DNG: " + (ConnectionLost().errorDescription ?? "")]
+        phones = [phone]
+        source = .device(phone.id)
+        report = made
+        phase = .finished
     }
 
     private func sampleImport(_ name: String) -> ImportJob {
