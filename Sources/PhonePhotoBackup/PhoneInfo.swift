@@ -1,3 +1,4 @@
+import BackupCore
 import Darwin
 import Foundation
 
@@ -23,11 +24,10 @@ enum PhoneInfo {
         let phones = (reply["DeviceList"] as? [[String: Any]] ?? []).filter {
             ($0["Properties"] as? [String: Any])?["ConnectionType"] as? String == "USB"
         }
-        // The camera identifier spells the start of the phone's serial in ASCII. Never guess between phones.
-        let serialStart = serialPrefix(of: id)
+        // Never guess between phones.
         let match = phones.first { phone in
             let properties = phone["Properties"] as? [String: Any] ?? [:]
-            if let serialStart, let serial = properties["SerialNumber"] as? String { return serial.hasPrefix(serialStart) }
+            if let serial = properties["SerialNumber"] as? String, let same = PhoneRecords.camera(id, hasSerial: serial) { return same }
             return location != 0 && (properties["LocationID"] as? NSNumber)?.uint32Value == location
         }
         guard let number = match?["DeviceID"] as? Int else { return nil }
@@ -37,14 +37,6 @@ enum PhoneInfo {
         guard connected["Number"] as? Int == 0 else { return nil }
         guard let type = try phone.value("ProductType") else { return nil }
         return Info(productType: type, systemVersion: try phone.value("ProductVersion"))
-    }
-
-    /// "30303030-3831-…" → "00008130…", when the identifier is made of printable characters.
-    static func serialPrefix(of id: String) -> String? {
-        guard let uuid = UUID(uuidString: id) else { return nil }
-        let bytes = withUnsafeBytes(of: uuid.uuid) { Array($0) }.prefix { $0 != 0 }
-        guard bytes.count >= 8, bytes.allSatisfy({ (0x2D...0x7A).contains($0) }) else { return nil }
-        return String(decoding: bytes, as: UTF8.self)
     }
 
     private final class Connection {

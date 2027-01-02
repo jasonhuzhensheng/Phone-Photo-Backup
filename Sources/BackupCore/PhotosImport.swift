@@ -146,6 +146,15 @@ public enum PhotosImport {
         return imageExtensions.contains(ext) || videoExtensions.contains(ext)
     }
 
+    /// True for a web page saved under a photo's name (a failed download); Photos never takes those.
+    static func isWebPage(_ url: URL) -> Bool {
+        guard let handle = try? FileHandle(forReadingFrom: url) else { return false }
+        defer { try? handle.close() }
+        guard let head = try? handle.read(upToCount: 64) else { return false }
+        let text = String(decoding: head, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        return text.hasPrefix("<!doctype html") || text.hasPrefix("<html")
+    }
+
     /// Backup folders (subfolders holding a backup manifest) directly inside `destination`,
     /// sorted by name.
     public static func backupFolders(in destination: URL) -> [URL] {
@@ -176,6 +185,7 @@ public enum PhotosImport {
                 guard let info = try? FS.lstatIfExists(url.path), FS.isRegularFile(info),
                       Int64(info.st_size) == version.sizeBytes else { continue } // missing or changed copy
                 if ledger.contains(version.sha256) { previous += 1; continue }
+                guard !isWebPage(url) else { other += 1; continue }
                 guard seen.insert(version.sha256).inserted else { duplicates += 1; continue }
                 kept.append(ImportFile(url: url, sha256: version.sha256, size: version.sizeBytes))
             }

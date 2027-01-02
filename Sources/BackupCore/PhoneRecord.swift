@@ -65,14 +65,15 @@ public struct PhoneRecord: Codable, Equatable, Identifiable, Sendable {
         if importStartedAt == nil { importStartedAt = date }
     }
 
-    public mutating func noteImport(new: Int, known: Int, errors: Int, at date: Date = .now) {
+    /// `new` and `known` describe the whole phone, `added` what this run put into Photos.
+    public mutating func noteImport(new: Int, known: Int, added: Int? = nil, errors: Int, at date: Date = .now) {
         importedAt = date
         importedNew = new
         importedKnown = known
         importErrors = errors
         importStartedAt = nil
         notImported = 0
-        history.append(Event(kind: .photosImport, date: date, newFiles: new))
+        history.append(Event(kind: .photosImport, date: date, newFiles: added ?? new))
     }
 }
 
@@ -142,6 +143,31 @@ public enum PhoneRecords {
         return Dictionary(grouping: found, by: \.id).values.compactMap { records in
             records.max { ($0.backedUpAt ?? .distantPast) < ($1.backedUpAt ?? .distantPast) }
         }.sorted { ($0.backedUpAt ?? .distantPast) < ($1.backedUpAt ?? .distantPast) }
+    }
+
+    /// The record with its import numbers counted again from what Photos received; errors go away
+    /// once nothing is left to import.
+    public static func recounted(_ record: PhoneRecord, ledger: ImportLedger) -> PhoneRecord {
+        guard record.importedAt != nil, record.importStartedAt == nil, let path = record.backupFolder else { return record }
+        let folder = URL(fileURLWithPath: path, isDirectory: true)
+        guard let counts = importCounts(of: folder, ledger: ledger, since: nil), counts.last != nil else { return record }
+        var record = record
+        record.importedNew = counts.new
+        record.importedKnown = counts.known
+        if record.importErrors > 0, let plan = try? PhotosImport.makePlan(backupFolders: [folder], ledger: ledger), plan.items.isEmpty {
+            record.importErrors = 0
+        }
+        return record
+    }
+
+    /// Whether a camera identifier, which spells the start of the serial in ASCII without its
+    /// dash, belongs to the phone with this serial. Nil when the identifier spells no serial.
+    public static func camera(_ id: String, hasSerial serial: String) -> Bool? {
+        guard let uuid = UUID(uuidString: id) else { return nil }
+        let bytes = withUnsafeBytes(of: uuid.uuid) { Array($0) }.prefix { $0 != 0 }
+        guard bytes.count >= 8, bytes.allSatisfy({ (0x2D...0x7A).contains($0) }) else { return nil }
+        let start = String(decoding: bytes, as: UTF8.self).replacingOccurrences(of: "-", with: "")
+        return serial.replacingOccurrences(of: "-", with: "").hasPrefix(start)
     }
 
     /// How many items of a backup an import would still look at; nil when that cannot be read.

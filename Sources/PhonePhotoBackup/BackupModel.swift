@@ -352,7 +352,15 @@ final class BackupModel {
         discovery = Task {
             await previous?.value
             defer { if number == discoveryCount { discovery = nil } }
-            let found = await Task.detached(priority: .utility) { PhoneRecords.discover(in: destination, skipping: skipping) }.value
+            let known = phones
+            let (found, recounted) = await Task.detached(priority: .utility) {
+                let found = PhoneRecords.discover(in: destination, skipping: skipping)
+                guard known.contains(where: { $0.importedAt != nil }), let ledger = try? ImportLedger.load(from: destination) else { return (found, known) }
+                return (found, known.map { PhoneRecords.recounted($0, ledger: ledger) })
+            }.value
+            for (old, new) in zip(known, recounted) where old != new && phone(old.id) == old {
+                phones = phones.map { $0.id == new.id ? new : $0 }
+            }
             let importing = Set(unfinishedImports.flatMap(\.folders))
             phones = PhoneRecords.merge(phones, adding: found.map { record in
                 var record = record
@@ -389,10 +397,13 @@ final class BackupModel {
             guard let id = PhoneRecords.owner(ofBackup: folder), let record = phone(id) else { continue }
             let since = record.importStartedAt ?? started
             guard let counts = await Task.detached(priority: .utility, operation: {
-                PhoneRecords.importCounts(of: folder, ledger: ledger, since: since)
+                let run = PhoneRecords.importCounts(of: folder, ledger: ledger, since: since)
+                let all = PhoneRecords.importCounts(of: folder, ledger: ledger, since: nil)
+                return run.flatMap { run in all.map { (added: run.new, new: $0.new, known: $0.known) } }
             }).value else { continue }
             updatePhone(id) {
-                $0.noteImport(new: counts.new, known: counts.known, errors: errors.filter { $0.hasPrefix(folder.path + "/") }.count)
+                $0.noteImport(new: counts.new, known: counts.known, added: counts.added,
+                              errors: errors.filter { $0.hasPrefix(folder.path + "/") }.count)
             }
         }
     }
@@ -1168,8 +1179,9 @@ final class BackupModel {
             importReport = result
             if !result.cancelled {
                 updatePhone(id) {
-                    $0.noteImport(new: result.imported, known: result.alreadyInPhotos + result.previouslyImported + result.duplicates,
-                                  errors: result.errors.count)
+                    $0.noteImport(new: $0.importedNew + result.imported,
+                                  known: max(0, result.alreadyInPhotos + result.previouslyImported + result.duplicates - $0.importedNew),
+                                  added: result.imported, errors: result.errors.count)
                 }
             }
             ErrorReport.noteFileErrors("从手机导入照片图库", result.errors, total: result.imported + result.alreadyInPhotos + result.errors.count)

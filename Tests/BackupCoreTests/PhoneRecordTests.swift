@@ -113,6 +113,39 @@ import Testing
         #expect(try incomplete() == nil)
     }
 
+    @Test func importAgainKeepsTheTotalAndWebPagesAreNotMissingPhotos() throws {
+        let folder = try temporaryFolder()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let url = folder.appendingPathComponent("A_backup")
+        try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
+        var manifest = Manifest(schemaVersion: 1, sourceName: "A", updatedAt: "2027-01-01T08:00:00.000Z", files: [:])
+        for (name, text) in [("1.jpg", "photo"), ("2.jpg", "other"), ("3.png", "\r\n<!DOCTYPE html><html>")] {
+            try Data(text.utf8).write(to: url.appendingPathComponent(name))
+            manifest.files[name] = [.init(sha256: name, sizeBytes: Int64(text.utf8.count), backupPath: name, firstSeen: "", lastSeen: "")]
+        }
+        try JSONEncoder().encode(manifest).write(to: url.appendingPathComponent(BackupEngine.manifestName))
+        var ledger = ImportLedger()
+        ledger.files["1.jpg"] = .init(assetID: nil, importedAt: "2027-01-01T09:00:00.000Z", how: "imported")
+        var record = PhoneRecord(id: "a", name: "A")
+        record.noteBackup(folder: url.path, files: 3, bytes: 1, copied: 3, errors: 0, at: day)
+        record.noteImport(new: 0, known: 1, errors: 1, at: day)
+        // A real photo is still missing.
+        #expect(PhoneRecords.recounted(record, ledger: ledger).importErrors == 1)
+        ledger.files["2.jpg"] = .init(assetID: nil, importedAt: "2027-01-01T09:00:00.000Z", how: "existing")
+        let fixed = PhoneRecords.recounted(record, ledger: ledger)
+        #expect(fixed.isComplete && fixed.importedNew == 1 && fixed.importedKnown == 1)
+        record.noteImport(new: 1, known: 1, added: 0, errors: 0, at: day)
+        #expect(record.importedNew == 1 && record.history.last?.newFiles == 0)
+    }
+
+    @Test func camerasAreMatchedToSerialsWithOrWithoutDash() {
+        // "00008130001A2B3C"
+        let id = "30303030-3831-3330-3030-314132423343"
+        #expect(PhoneRecords.camera(id, hasSerial: "00008130-001A2B3C4D5E6F70") == true)
+        #expect(PhoneRecords.camera(id, hasSerial: "00008130-001A2B3D4D5E6F70") == false)
+        #expect(PhoneRecords.camera("00000000-0000-0000-0000-000000000001", hasSerial: "x") == nil)
+    }
+
     private func temporaryFolder() throws -> URL {
         let url = FileManager.default.temporaryDirectory.appendingPathComponent("records-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
