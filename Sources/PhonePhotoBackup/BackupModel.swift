@@ -244,6 +244,8 @@ final class BackupModel {
     /// A phone that is plugged in while the app is idle becomes the source. In automatic mode it
     /// is then scanned, backed up and (if chosen) imported into Photos right away.
     private func deviceConnected(_ id: String) {
+        // Back again: nothing left for the user to do about it.
+        if alertMessage == DeviceBrowser.DeviceError.disconnected.localizedDescription { alertMessage = nil }
         guard !isBusy else { return waitForTurn(id) }
         if resumeUnfinished() { return }
         if sourceDevice == nil || autoStart || phase == .finished { setSourceDevice(id) }
@@ -494,7 +496,8 @@ final class BackupModel {
         if phase == .backingUp || phase == .deleting { return }
         if phase == .scanning {
             task?.cancel()
-            alertMessage = DeviceBrowser.DeviceError.disconnected.localizedDescription
+            // An interrupted backup starts again by itself once the phone is back.
+            if !isResuming { alertMessage = DeviceBrowser.DeviceError.disconnected.localizedDescription }
             return
         }
         source = Self.existingFolder(UserDefaults.standard.string(forKey: Self.sourceKey)).map(Source.folder)
@@ -1440,6 +1443,16 @@ final class BackupModel {
             deviceDisconnected("sample-a")
             expect("unplugged while \(busy)", phase == busy && source == .device("sample-a"))
         }
+        phase = .scanning
+        isResuming = true
+        deviceDisconnected("sample-a")
+        expect("no alert when a continued backup loses the phone", alertMessage == nil)
+        isResuming = false
+        deviceDisconnected("sample-a")
+        expect("alert when a new scan loses the phone", alertMessage != nil)
+        phase = .backingUp
+        deviceConnected("sample-a")
+        expect("the alert goes when the phone is back", alertMessage == nil)
         autoStart = true
         deviceConnected("sample-a")
         expect("same phone back: not queued", waitingPhones.isEmpty)
