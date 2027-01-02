@@ -44,6 +44,7 @@ git diff --check
 
 ```sh
 swift test                      # 运行测试
+scripts/check.sh                # 改完先跑：测试 + 测试版自检 + 截图拼图，只报没过的（见 docs/testing.md）
 scripts/build-app.sh            # 打包 build/Phone Photo Backup.app
 scripts/release.sh [说明文件]   # 发布 GitHub Release（先改 Info.plist 版本号、提交并推送；对外发布，需用户同意）
 swift run PhonePhotoBackup      # 开发时无 bundle 启动（英文界面）

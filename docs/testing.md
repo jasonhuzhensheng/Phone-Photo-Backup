@@ -19,6 +19,12 @@
 
 ## 验收办法
 
+一条命令验一遍：`scripts/check.sh`（约 1 分钟；只跑测试用 `--tests`）。它在 mini 上编译和跑测试、在 UGREEN 上走完测试版自检，只报没过的，截图拼成 `build/check/sheet.png`。退出码 75 / 76 表示有人在用电脑，界面那步没做。自检新增截图时，同时加进脚本的 `SHOTS`。
+
+断线和锁屏的长跑（`LongRunTests`）用的是模拟手机，只测备份引擎；真手机的断开重连（`DeviceBrowser.swift`）仍要插手机验。
+
+要单独查某一步时手动做：
+
 1. `app-test.sh data photobackup`
 2. `app-test.sh cli photobackup --mcp`：调 `find_backed_up_photos`，**一定带 `backup_location`**（指向测试家目录的 `测试备份位置`），能查到 TEST_xxxx
 3. 看界面时在 UGREEN 上开测试版（不要插手机）：扫描测试来源文件夹并备份到测试备份位置
