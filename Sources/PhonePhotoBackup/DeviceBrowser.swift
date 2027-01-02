@@ -15,6 +15,9 @@ final class DeviceBrowser: NSObject {
         var name: String
         var icon: NSImage?
         var state: State
+        /// Filled in a moment after connecting; stays nil for phones that are not from Apple.
+        var productType: String?
+        var systemVersion: String?
     }
 
     enum State: Equatable {
@@ -370,6 +373,14 @@ final class DeviceBrowser: NSObject {
     private func update(_ id: String, _ change: (inout Device) -> Void) {
         guard let index = devices.firstIndex(where: { $0.id == id }) else { return }
         change(&devices[index])
+    }
+
+    /// Asks the phone for its model and system version; nil when it has none to tell.
+    func readInfo(_ id: String) async -> PhoneInfo.Info? {
+        guard let camera = cameras[id], let info = await PhoneInfo.read(id: id, location: UInt32(bitPattern: camera.usbLocationID))
+        else { return nil }
+        update(id) { $0.productType = info.productType; $0.systemVersion = info.systemVersion }
+        return info
     }
 
     private func added(_ camera: ICCameraDevice) {

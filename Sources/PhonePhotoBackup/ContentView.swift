@@ -41,6 +41,8 @@ struct ContentView: View {
         .task {
             SelfCheck.runIfRequested(model: model) { openWindow(id: BackupVideosView.windowID) } openLibrary: {
                 openWindow(id: LibraryVideosView.windowID)
+            } openPhones: {
+                openWindow(id: PhonesView.windowID)
             }
             updater.checkAutomaticallyIfDue()
         }
@@ -123,7 +125,7 @@ struct ContentView: View {
             Toggle("Import into Photos after each backup (iCloud Photos then syncs them to your other devices)",
                    isOn: $model.importToPhotos)
             Toggle("Before backing up or importing a phone, list the largest videos and duplicates to delete", isOn: $model.reviewBeforeBackup)
-            Toggle("Start automatically when a phone is connected (skips the list)", isOn: $model.autoStart)
+            Toggle("Start automatically when a new phone is connected (skips the list; phones done before wait for you)", isOn: $model.autoStart)
         }
         .toggleStyle(.checkbox)
         .disabled(model.isBusy)
@@ -174,6 +176,7 @@ struct ContentView: View {
                 Button("Stop", role: .cancel) { model.cancel() }
                     .keyboardShortcut(.cancelAction)
             default:
+                OpenPhonesButton()
                 OpenLibraryVideosButton()
                 OpenBackupVideosButton()
                 Menu("Import into Photos") {
@@ -220,7 +223,11 @@ private struct SourceRow: View {
                     Button {
                         model.setSourceDevice(device.id)
                     } label: {
-                        Label(device.name, systemImage: "iphone")
+                        if let phone = model.phone(device.id), phone.wasHandled {
+                            Label("\(device.name) (\(phone.statusText))", systemImage: phone.isComplete ? "checkmark.circle" : "iphone")
+                        } else {
+                            Label(device.name, systemImage: "iphone")
+                        }
                     }
                 }
                 Divider()
@@ -270,7 +277,9 @@ private struct SourceRow: View {
             if let device = model.sourceDevice {
                 HStack(spacing: 6) {
                     Text(verbatim: device.name).font(.callout)
+                    if let type = device.productType { Text(verbatim: AppleModels.name(of: type)).font(.callout).foregroundStyle(.secondary) }
                     DeviceStatus(state: device.state)
+                    if let phone = model.sourcePhone { AIListTag(phone.statusText, color: phone.statusColor) }
                 }
                 .lineLimit(1)
             } else {
@@ -426,7 +435,7 @@ private struct StatusPanel: View {
                 case .idle:
                     VStack(alignment: .leading, spacing: 12) {
                         ForEach(model.unfinished) { UnfinishedRow(pending: $0) }
-                        hint
+                        if let phone = model.sourcePhone { PhoneCard(phone: phone) } else { hint }
                     }
                 case .scanning:
                     HStack(spacing: 10) {
@@ -452,6 +461,10 @@ private struct StatusPanel: View {
                         if let report = model.report { ReportSummary(report: report) }
                         if model.resumedWithoutDeleting { DeletionSkippedNotice() }
                         if let deletion = model.deletionReport { DeletionSummary(result: deletion) }
+                        if let phone = model.sourcePhone, model.report?.cancelled != true {
+                            Divider()
+                            PhoneCard(phone: phone)
+                        }
                         if model.autoStart, case .device = model.source {
                             Label("Done. You can unplug this phone and connect the next one.", systemImage: "arrow.triangle.2.circlepath")
                                 .foregroundStyle(.secondary)

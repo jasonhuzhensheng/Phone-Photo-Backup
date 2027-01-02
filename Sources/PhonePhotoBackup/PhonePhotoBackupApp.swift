@@ -58,6 +58,8 @@ struct PhonePhotoBackupApp: App {
                 OpenBackupVideosButton(title: "Browse Backup Videos…")
                     .environment(model)
                     .keyboardShortcut("v", modifiers: [.command, .shift])
+                OpenPhonesButton(title: "Phones Backed Up…")
+                    .keyboardShortcut("p", modifiers: [.command, .shift])
                 OpenLibraryVideosButton(title: "Videos in Photos…")
                     .keyboardShortcut("l", modifiers: [.command, .shift])
                 Button("Stop") { if model.isBusy { model.cancel() } else { model.stopImport() } }
@@ -80,6 +82,12 @@ struct PhonePhotoBackupApp: App {
                 .environment(model)
         }
         .defaultSize(width: 900, height: 720)
+
+        Window("Phones Backed Up", id: PhonesView.windowID) {
+            PhonesView()
+                .environment(model)
+        }
+        .defaultSize(width: 1180, height: 560)
     }
 }
 

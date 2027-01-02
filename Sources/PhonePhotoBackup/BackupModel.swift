@@ -134,6 +134,9 @@ final class BackupModel {
 
     private var task: Task<Void, Never>?
     private static let sourceKey = "sourcePath", destinationKey = "destinationPath", referencesKey = "referencePaths"
+    /// Every phone backed up or imported so far, the latest first.
+    private(set) var phones: [PhoneRecord] = []
+    private static let phonesKey = "phoneRecords"
     private static let importKey = "importToPhotos", autoStartKey = "autoStartOnConnect"
     private static let reviewKey = "reviewBeforeBackup"
 
@@ -145,11 +148,16 @@ final class BackupModel {
         importToPhotos = defaults.bool(forKey: Self.importKey)
         autoStart = defaults.bool(forKey: Self.autoStartKey)
         reviewBeforeBackup = defaults.object(forKey: Self.reviewKey) as? Bool ?? true
-        devices.onDeviceAdded = { [weak self] id in self?.deviceConnected(id) }
+        devices.onDeviceAdded = { [weak self] id in
+            self?.deviceConnected(id)
+            self?.readPhoneInfo(id)
+        }
         devices.onDeviceRemoved = { [weak self] id in self?.deviceDisconnected(id) }
         if !isSelfCheck {
             unfinished = PendingBackup.load()
             unfinishedImports = PendingImport.load()
+            phones = PhoneRecords.decode(defaults.data(forKey: Self.phonesKey))
+            findEarlierPhones()
             queueImportsOfEarlierVersion()
             devices.start()
             // The drive may be plugged in (again) later than the phone.
@@ -236,7 +244,7 @@ final class BackupModel {
 
     private func runAutomaticallyIfNeeded(_ id: String) {
         guard autoStart, !isSelfCheck, !isBusy, source == .device(id), destinationURL != nil,
-              !autoRan.contains(id) else { return }
+              !autoRan.contains(id), startsByItself(id) else { return }
         autoRan.insert(id)
         scan()
         let scanning = task
@@ -244,6 +252,129 @@ final class BackupModel {
             await scanning?.value
             guard phase == .ready, source == .device(id) else { return }
             startBackup()
+        }
+    }
+
+    // MARK: Phones backed up before
+
+    func phone(_ id: String) -> PhoneRecord? { phones.first { $0.id == id } }
+
+    /// The record of the phone chosen as the source, when it was backed up or imported before.
+    var sourcePhone: PhoneRecord? {
+        guard case .device(let id) = source, let phone = phone(id), phone.wasHandled else { return nil }
+        return phone
+    }
+
+    /// A phone that was backed up or imported before only runs again when the user asks for it.
+    private func startsByItself(_ id: String) -> Bool { phone(id)?.wasHandled != true }
+
+    /// "Back Up Again": reads the phone's list, then asks like any backup the user starts.
+    func backUpAgain(_ id: String) {
+        guard devices.device(id) != nil, !isBusy else { return }
+        setSourceDevice(id)
+        guard canScan else { return }
+        scan()
+        let scanning = task
+        Task {
+            await scanning?.value
+            if phase == .ready, source == .device(id) { requestStart() }
+        }
+    }
+
+    func canBackUpAgain(_ id: String) -> Bool { devices.device(id) != nil && !isBusy && destinationURL != nil && !importReadsPhone(id) }
+
+    /// "Import Again": from the phone's backup when it is there, otherwise from the phone itself.
+    func importAgain(_ record: PhoneRecord) {
+        guard canImportAgain(record) else { return }
+        if let folder = Self.existingFolder(record.backupFolder) {
+            addImport(ImportJob(name: record.name, work: .backups(
+                folders: [folder], destination: folder.deletingLastPathComponent()), confirm: true))
+        } else {
+            addImport(phoneImport(record.id, confirm: true))
+        }
+    }
+
+    func canImportAgain(_ record: PhoneRecord) -> Bool {
+        guard !isImporting, !isSelfCheck else { return false }
+        return Self.existingFolder(record.backupFolder) != nil
+            || (devices.device(record.id) != nil && !(isBusy && source == .device(record.id)))
+    }
+
+    private func updatePhone(_ id: String, _ change: (inout PhoneRecord) -> Void) {
+        var record = phone(id) ?? PhoneRecord(id: id, name: devices.device(id)?.name ?? String(localized: "Phone"))
+        if let device = devices.device(id) {
+            record.name = device.name
+            record.productType = device.productType ?? record.productType
+            record.systemVersion = device.systemVersion ?? record.systemVersion
+        }
+        change(&record)
+        guard record != phone(id) else { return }
+        phones = [record] + phones.filter { $0.id != id }
+        savePhones()
+    }
+
+    private func savePhones() {
+        guard !isSelfCheck else { return }
+        UserDefaults.standard.set(try? PhoneRecords.encode(phones), forKey: Self.phonesKey)
+        // The copy next to the backups is a convenience; without the drive it is written next time.
+        if let destination = destinationURL, FileManager.default.fileExists(atPath: destination.path) {
+            try? PhoneRecords.save(PhoneRecords.merge(phones, adding: PhoneRecords.load(from: destination)), to: destination)
+        }
+    }
+
+    private func readPhoneInfo(_ id: String) {
+        guard !isSelfCheck else { return }
+        Task {
+            guard await devices.readInfo(id) != nil, phone(id) != nil else { return }
+            updatePhone(id) { _ in }
+        }
+    }
+
+    /// Records kept next to the backups, and backups made before records were kept.
+    private func findEarlierPhones() {
+        guard !isSelfCheck, let destination = destinationURL else { return }
+        phones = PhoneRecords.merge(phones, adding: PhoneRecords.load(from: destination))
+        let skipping = Set(phones.map(\.id)).union(unfinished.compactMap(\.deviceID))
+        Task {
+            let found = await Task.detached(priority: .utility) { PhoneRecords.discover(in: destination, skipping: skipping) }.value
+            let importing = Set(unfinishedImports.flatMap(\.folders))
+            phones = PhoneRecords.merge(phones, adding: found.map { record in
+                var record = record
+                if let folder = record.backupFolder, importing.contains(folder), let date = record.backedUpAt {
+                    record.noteImportStarted(at: date)
+                }
+                return record
+            })
+            savePhones()
+            for device in devices.devices where phone(device.id) != nil { updatePhone(device.id) { _ in } }
+        }
+    }
+
+    private func noteBackup(_ id: String, plan: BackupPlan, report: BackupReport) async {
+        let folder = report.backupDirectory
+        let pending = await Task.detached(priority: .utility) { PhoneRecords.pendingImport(of: folder) }.value
+        updatePhone(id) {
+            $0.noteBackup(folder: report.backupDirectory.path, files: report.copied + report.unchanged + report.duplicates,
+                          bytes: plan.totalBytes, copied: report.copied, pending: pending, errors: report.errors.count)
+        }
+    }
+
+    private func noteImportStarted(_ folders: [URL], at date: Date) {
+        for folder in folders {
+            if let id = PhoneRecords.owner(ofBackup: folder), phone(id) != nil { updatePhone(id) { $0.noteImportStarted(at: date) } }
+        }
+    }
+
+    private func noteImport(_ folders: [URL], ledger: ImportLedger, errors: [String], started: Date) async {
+        for folder in folders {
+            guard let id = PhoneRecords.owner(ofBackup: folder), let record = phone(id) else { continue }
+            let since = record.importStartedAt ?? started
+            guard let counts = await Task.detached(priority: .utility, operation: {
+                PhoneRecords.importCounts(of: folder, ledger: ledger, since: since)
+            }).value else { continue }
+            updatePhone(id) {
+                $0.noteImport(new: counts.new, known: counts.known, errors: errors.filter { $0.hasPrefix(folder.path + "/") }.count)
+            }
         }
     }
 
@@ -331,6 +462,7 @@ final class BackupModel {
         destinationURL = url
         UserDefaults.standard.set(url.path, forKey: Self.destinationKey)
         invalidatePlan()
+        findEarlierPhones()
     }
 
     func chooseSource() {
@@ -536,9 +668,12 @@ final class BackupModel {
                                                backupDirectory: report.backupDirectory, destination: destination)
                 }
                 self.pendingDeletion = nil
+                let importedBefore = deviceID.flatMap { self.phone($0) }?.importedAt != nil
+                if let deviceID, !report.cancelled { await self.noteBackup(deviceID, plan: plan, report: report) }
                 // The import reads the backup, not the phone: it goes on by itself in its own lane,
-                // and the next phone can be backed up meanwhile.
-                if self.importsAfterBackup, !report.cancelled {
+                // and the next phone can be backed up meanwhile. A phone that was imported before is
+                // imported again only when the user asks for it.
+                if self.importsAfterBackup, !report.cancelled, !importedBefore {
                     let folder = report.backupDirectory
                     self.addImport(ImportJob(name: plan.sourceName, work: .backups(
                         folders: [folder], destination: folder.deletingLastPathComponent()), confirm: false))
@@ -1012,6 +1147,12 @@ final class BackupModel {
                 result.errors.append(String(localized: "The import record could not be saved: \(error.localizedDescription)"))
             }
             importReport = result
+            if !result.cancelled {
+                updatePhone(id) {
+                    $0.noteImport(new: result.imported, known: result.alreadyInPhotos + result.previouslyImported + result.duplicates,
+                                  errors: result.errors.count)
+                }
+            }
             ErrorReport.noteFileErrors("从手机导入照片图库", result.errors, total: result.imported + result.alreadyInPhotos + result.errors.count)
             announceFinished()
         } catch {
@@ -1047,6 +1188,7 @@ final class BackupModel {
         importFile = ""
         importReport = nil
         var result = ImportReport()
+        let started = Date.now
         do {
             try await PhotoLibraryImporter.authorize()
             var ledger = try ImportLedger.load(from: destination)
@@ -1060,6 +1202,7 @@ final class BackupModel {
             if !plan.items.isEmpty {
                 if job.confirm, !(await askToImport(count: plan.items.count, bytes: plan.totalBytes)) { return true }
                 if job.confirm, !Task.isCancelled { rememberImport(job) }
+                noteImportStarted(folders, at: started)
                 importStage = .checkingLibrary
                 let index = await Task.detached(priority: .userInitiated) { PhotoLibraryImporter.libraryLookup() }.value
                 ledger.deletedItems?.forEach { index.add(filename: $0.filename, date: $0.date) }
@@ -1116,6 +1259,7 @@ final class BackupModel {
                 result.errors.append(String(localized: "The import record could not be saved: \(error.localizedDescription)"))
             }
             importReport = result
+            if !result.cancelled { await noteImport(folders, ledger: ledger, errors: result.errors, started: started) }
             ErrorReport.noteFileErrors("把备份导入照片图库", result.errors, total: result.imported + result.alreadyInPhotos + result.errors.count)
             announceFinished()
             return true
@@ -1177,6 +1321,23 @@ final class BackupModel {
         importTimeLeft = importing ? TimeLeft(seconds: 5400, finish: .now.addingTimeInterval(5400), bytesPerSecond: 9_000_000) : nil
     }
 
+    /// Self-check only: made-up phones for the window pictures.
+    func showSamplePhones() {
+        guard isSelfCheck else { return }
+        let day = Date(timeIntervalSince1970: 1_798_800_000)
+        var done = PhoneRecord(id: "sample-1", name: "iPhone A"), behind = PhoneRecord(id: "sample-2", name: "iPhone B")
+        var partial = PhoneRecord(id: "sample-3", name: "iPhone B")
+        (done.productType, done.systemVersion) = ("iPhone16,2", "27.2.1")
+        (behind.productType, behind.systemVersion) = ("iPhone14,5", "26.1")
+        done.noteBackup(folder: "/nowhere/A_backup", files: 44_330, bytes: 412_000_000_000, copied: 44_330, errors: 0, at: day)
+        done.noteImport(new: 5718, known: 38_612, errors: 0, at: day.addingTimeInterval(9000))
+        behind.noteBackup(folder: "/nowhere/B_backup", files: 12_020, bytes: 96_000_000_000, copied: 12_020, errors: 0, at: day)
+        partial.noteBackup(folder: "/nowhere/B 2_backup", files: 8000, bytes: 52_000_000_000, copied: 8000, errors: 3, at: day)
+        phones = [done, behind, partial]
+        source = .device(done.id)
+        phase = .idle
+    }
+
     private func sampleImport(_ name: String) -> ImportJob {
         let folder = URL(fileURLWithPath: "/nowhere/\(name)")
         return ImportJob(name: name, work: .backups(folders: [folder], destination: folder.deletingLastPathComponent()), confirm: false)
@@ -1202,6 +1363,13 @@ final class BackupModel {
         phase = .finished
         try? await Task.sleep(for: .seconds(3))
         expect("its turn comes afterwards", waitingPhones.isEmpty)
+
+        // Phones that were dealt with before
+        phones = [PhoneRecord(id: "sample-new", name: "n")]
+        updatePhone("sample-done") { $0.noteBackup(folder: "/nowhere/x", files: 1, bytes: 1, copied: 1, errors: 0) }
+        expect("a phone backed up before does not start by itself", !startsByItself("sample-done"))
+        expect("other phones do", startsByItself("sample-new") && startsByItself("sample-unknown"))
+        phones = []
 
         // While an import runs
         currentImport = sampleImport("a")

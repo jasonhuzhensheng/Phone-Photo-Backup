@@ -51,7 +51,7 @@ enum PhotoBackupMCP {
                 name: "get_backup_status",
                 description: """
                 查看备份状态：备份位置、剩余空间、每个备份文件夹的文件数/大小/上次备份时间，保存的来源文件夹、\
-                是否备份后导入「照片」；App 正在运行时还返回当前进度和已连接的手机。只读，瞬间返回。
+                是否备份后导入「照片」，备份或导入过的每部手机（型号、时间、数量、是否已完成）；App 正在运行时还返回当前进度和已连接的手机。只读，瞬间返回。
                 """,
                 properties: ["backup_location": .string("可选：备份位置文件夹的路径，默认用 App 里设置的")],
                 meta: ["capability": "看备份状态"],
@@ -80,9 +80,10 @@ enum PhotoBackupMCP {
                 发起一次备份。不带 confirm 只预览：App 扫描来源，返回要备份多少文件、多大、多少已有备份、\
                 目标位置和剩余空间（手机要几十秒）。带 confirm: true 才开始备份（只复制，不改动或删除手机和来源里的任何东西；\
                 App 设置了「备份后导入照片」时会接着导入），立即返回，用 get_backup_status 看进度。\
-                需要 App 运行，没开会在后台打开。
+                备份或导入过的手机不会自动重跑，要再备一次须同时带 again: true。需要 App 运行，没开会在后台打开。
                 """,
                 properties: [
+                    "again": .boolean("这部手机以前备份或导入过时，true 才重新备份；先问过用户"),
                     "source": .enumeration(["phone", "folder"],
                                            "来源：phone = USB 连着的手机；folder = 文件夹。默认：连着手机就用手机，否则用保存的来源文件夹"),
                     "source_path": .string("可选：来源文件夹路径（只这次用，不改 App 保存的设置）；给了就按 folder 处理"),
@@ -138,12 +139,27 @@ enum PhotoBackupMCP {
         out["saved_source_folder"] = defaults.string(forKey: "sourcePath") ?? "未设置"
         out["import_to_photos_after_backup"] = defaults.bool(forKey: "importToPhotos")
         out["auto_backup_when_phone_connected"] = defaults.bool(forKey: "autoStartOnConnect")
+        out["phones_done"] = PhoneRecords.decode(defaults.data(forKey: "phoneRecords")).filter(\.wasHandled).map(describe)
         if let live = McpKit.http(port: port, "/status", body: nil, timeout: 5) {
             out["app"] = live
         } else {
             out["app"] = appIsRunning ? "运行中（本机接口没响应）" : "没在运行"
         }
         return .json(out)
+    }
+
+    /// One phone's record, without its identifier.
+    static func describe(_ phone: PhoneRecord) -> [String: Any] {
+        var out: [String: Any] = ["name": phone.name, "model": phone.modelName ?? "unknown", "status": phone.statusText,
+                                  "completed": phone.isComplete, "not_imported_files": phone.notImported]
+        if let version = phone.systemVersion { out["ios"] = version }
+        if let date = phone.backedUpAt {
+            out["backed_up"] = ["at": stamp(date), "files": phone.backupFiles, "size": bytes(phone.backupBytes), "errors": phone.backupErrors] as [String: Any]
+        }
+        if let date = phone.importedAt {
+            out["imported"] = ["at": stamp(date), "added": phone.importedNew, "already_in_photos": phone.importedKnown, "errors": phone.importErrors] as [String: Any]
+        }
+        return out
     }
 
     static func find(_ args: McpArgs) throws -> McpResult {
@@ -200,7 +216,7 @@ enum PhotoBackupMCP {
     }
 
     static func startBackup(_ args: McpArgs) throws -> McpResult {
-        var body: [String: Any] = ["confirm": args.bool("confirm") ?? false]
+        var body: [String: Any] = ["confirm": args.bool("confirm") ?? false, "again": args.bool("again") ?? false]
         if let s = args.string("source") { body["source"] = s }
         if let p = args.string("source_path"), !p.isEmpty { body["source_path"] = (p as NSString).expandingTildeInPath }
         guard let reply = request("/backup", body: body, timeout: 240) else {
@@ -519,6 +535,12 @@ extension BackupModel {
             "import_to_photos_after_backup": importToPhotos,
         ]
         if let freeSpace { summary["free_space"] = Self.bytes(freeSpace) }
+        if let sourcePhone {
+            summary["done_before"] = PhotoBackupMCP.describe(sourcePhone)
+            if confirm, body["again"] as? Bool != true {
+                return ["error": "这部手机已经处理过（\(sourcePhone.statusText)），没有开始。确实要重新备份，再带上 again: true。"]
+            }
+        }
         guard confirm else {
             summary["status"] = "预览：还没开始。确认后用 confirm: true 再调一次。"
             return summary

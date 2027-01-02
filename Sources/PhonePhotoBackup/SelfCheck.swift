@@ -14,7 +14,8 @@ enum SelfCheck {
     }()
 
     static func runIfRequested(model: BackupModel, openVideos: @escaping @MainActor () -> Void,
-                               openLibrary: @escaping @MainActor () -> Void) {
+                               openLibrary: @escaping @MainActor () -> Void,
+                               openPhones: @escaping @MainActor () -> Void) {
         guard let directory else { return }
         let output = URL(fileURLWithPath: directory)
         Task { @MainActor in
@@ -44,6 +45,11 @@ enum SelfCheck {
             openLibrary()
             try? await Task.sleep(for: .seconds(2))
             snapshot(output.appendingPathComponent("4b-library-videos.png"), windowID: LibraryVideosView.windowID)
+            model.showSamplePhones()
+            openPhones()
+            try? await Task.sleep(for: .seconds(2))
+            snapshot(output.appendingPathComponent("4c-phones.png"), windowID: PhonesView.windowID)
+            snapshot(output.appendingPathComponent("4d-phone-done.png"), windowID: "main")
             let review = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 860, height: 1100), styleMask: [.titled],
                                   backing: .buffered, defer: false)
             review.isReleasedWhenClosed = false
