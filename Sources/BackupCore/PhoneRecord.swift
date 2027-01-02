@@ -160,14 +160,16 @@ public enum PhoneRecords {
         return record
     }
 
-    /// Whether a camera identifier, which spells the start of the serial in ASCII without its
-    /// dash, belongs to the phone with this serial. Nil when the identifier spells no serial.
+    /// Whether a camera identifier, which spells the start of the serial in ASCII, belongs to the phone with this serial. Nil when the identifier spells no serial.
     public static func camera(_ id: String, hasSerial serial: String) -> Bool? {
         guard let uuid = UUID(uuidString: id) else { return nil }
         let bytes = withUnsafeBytes(of: uuid.uuid) { Array($0) }.prefix { $0 != 0 }
         guard bytes.count >= 8, bytes.allSatisfy({ (0x2D...0x7A).contains($0) }) else { return nil }
-        let start = String(decoding: bytes, as: UTF8.self).replacingOccurrences(of: "-", with: "")
-        return serial.replacingOccurrences(of: "-", with: "").hasPrefix(start)
+        let spelled = [UInt8](bytes), dash = UInt8(ascii: "-")
+        // Either the serial as it is, or without its dash and with a dash in place of one character.
+        return [Array(serial.utf8), serial.utf8.filter { $0 != dash }].contains { candidate in
+            candidate.count >= spelled.count && zip(spelled, candidate).allSatisfy { $0 == $1 || $0 == dash }
+        }
     }
 
     /// How many items of a backup an import would still look at; nil when that cannot be read.

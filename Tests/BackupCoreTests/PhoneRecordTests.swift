@@ -143,6 +143,10 @@ import Testing
         let id = "30303030-3831-3330-3030-314132423343"
         #expect(PhoneRecords.camera(id, hasSerial: "00008130-001A2B3C4D5E6F70") == true)
         #expect(PhoneRecords.camera(id, hasSerial: "00008130-001A2B3D4D5E6F70") == false)
+        for spelled in ["30303030-3831-3330-2D30-303141324233", "30303030-3831-3330-2D30-314132423343"] {
+            #expect(PhoneRecords.camera(spelled, hasSerial: "00008130-001A2B3C4D5E6F70") == true)
+            #expect(PhoneRecords.camera(spelled, hasSerial: "00008130-001A9B3C4D5E6F70") == false)
+        }
         #expect(PhoneRecords.camera("00000000-0000-0000-0000-000000000001", hasSerial: "x") == nil)
     }
 
