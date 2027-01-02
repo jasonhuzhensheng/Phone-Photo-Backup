@@ -482,6 +482,8 @@ struct AIListConfig<Row: Identifiable> {
     var hasMore = false
     var loadingMore = false
     var loadMore: (() -> Void)?
+    var counts: (shown: Int, total: Int)?
+    var manySections = false
     var scrollTarget: Binding<Row.ID?>?
     var focusOnAppear = false
     var zebra = true
@@ -558,6 +560,11 @@ extension AIListView {
     func loadMore(hasMore: Bool, loading: Bool = false, _ action: @escaping () -> Void) -> Self {
         with { $0.hasMore = hasMore; $0.loadingMore = loading; $0.loadMore = action }
     }
+    /// 分页时顶栏写的项数：rows 只是已加载的那几页，这里给全部的数（shown = 搜到的，total = 一共）
+    func counts(shown: Int, total: Int) -> Self { with { $0.counts = (shown, total) } }
+    /// 分组可能上百个时用（AIRows）：组标题画成普通行。系统的 Section 每多一组就把前面的组全数一遍，
+    /// 几千组会卡好几秒；代价是标题不再吸在顶上
+    func manySections() -> Self { with { $0.manySections = true } }
     /// 滚动到指定行：把 id 写进这个绑定，滚完自动清空
     func scroll(to target: Binding<Row.ID?>) -> Self { with { $0.scrollTarget = target } }
     /// 一出现就把键盘焦点放到列表上
@@ -940,6 +947,14 @@ struct AITable<Row: Identifiable>: AIListView {
 
 // MARK: - 单列行
 
+/// `.manySections()` 用：组标题和行排成一列
+private struct AIListFlatItem<Row: Identifiable>: Identifiable {
+    enum Key: Hashable { case header(String), row(Row.ID) }
+    let id: Key
+    let section: AIListSection<Row>
+    let row: Row?
+}
+
 struct AIRows<Row: Identifiable, Content: View>: AIListView {
     let id: String
     let sections: [AIListSection<Row>]
@@ -1006,7 +1021,7 @@ struct AIRows<Row: Identifiable, Content: View>: AIListView {
         let reorder = reorderState(secs, list)
         VStack(spacing: 0) {
             if cfg.showsBar {
-                AIListBar(cfg: cfg, search: searchText, shown: list.count, total: total, selected: sel.wrappedValue.count,
+                AIListBar(cfg: cfg, search: searchText, shown: cfg.counts?.shown ?? list.count, total: cfg.counts?.total ?? total, selected: sel.wrappedValue.count,
                           reorderBlocked: reorder?.blocked,
                           clearSort: cfg.reorder != nil && sortedChoice != nil ? { sortRaw = aiListManualSort } : nil) {
                     if !cfg.sortChoices.isEmpty {
@@ -1023,33 +1038,43 @@ struct AIRows<Row: Identifiable, Content: View>: AIListView {
                 Divider()
             }
             ScrollViewReader { proxy in
-                List(selection: sel) {
-                    if grouped {
-                        ForEach(secs) { s in
-                            Section {
-                                if let note = s.note { note.selectionDisabled() }
-                                rowViews(s.rows, lastID: list.last?.id, reorder: reorder)
-                            } header: {
-                                HStack(spacing: 12) {
-                                    if let icon = s.systemImage { Label(s.header, systemImage: icon) } else { Text(s.header) }
-                                    if let a = s.accessory {
-                                        Spacer(minLength: 8)
-                                        a.buttonStyle(.link).font(AIListMetrics.captionFont)
-                                    }
-                                }
+                Group {
+                    if grouped, cfg.manySections {
+                        let lastID = list.last?.id
+                        List(flat(secs), selection: flatSelection) { item in
+                            VStack(spacing: 0) {
+                                if let row = item.row { rowView(row, lastID: lastID, reorder: reorder) } else { flatHeader(item.section) }
                             }
+                            .selectionDisabled(item.row == nil)
+                        }
+                        .contextMenu(forSelectionType: AIListFlatItem<Row>.Key.self) { keys in
+                            menuItems(picked(rowIDs(keys), in: list), reorder: reorder)
+                        } primaryAction: { keys in
+                            cfg.open?(picked(rowIDs(keys), in: list))
                         }
                     } else {
-                        rowViews(list, lastID: list.last?.id, reorder: reorder)
+                        List(selection: sel) {
+                            if grouped {
+                                ForEach(secs) { s in
+                                    Section {
+                                        if let note = s.note { note.selectionDisabled() }
+                                        rowViews(s.rows, lastID: list.last?.id, reorder: reorder)
+                                    } header: {
+                                        sectionHeader(s)
+                                    }
+                                }
+                            } else {
+                                rowViews(list, lastID: list.last?.id, reorder: reorder)
+                            }
+                        }
+                        .contextMenu(forSelectionType: Row.ID.self) { ids in
+                            menuItems(picked(ids, in: list), reorder: reorder)
+                        } primaryAction: { ids in
+                            cfg.open?(picked(ids, in: list))
+                        }
                     }
                 }
                 .listStyle(.inset(alternatesRowBackgrounds: cfg.zebra && !list.isEmpty))
-                .contextMenu(forSelectionType: Row.ID.self) { ids in
-                    if let menu = cfg.menu { menu(picked(ids, in: list)) }
-                    if let reorder { reorder.menu(picked(ids, in: list)) }
-                } primaryAction: { ids in
-                    cfg.open?(picked(ids, in: list))
-                }
                 .onDeleteCommand(perform: cfg.delete.map { del in
                     { let s = picked(sel.wrappedValue, in: list); if !s.isEmpty { del(s) } }
                 })
@@ -1063,10 +1088,10 @@ struct AIRows<Row: Identifiable, Content: View>: AIListView {
                     }
                 }
                 .onChange(of: jump) { _, t in
-                    if let t { proxy.scrollTo(t); jump = nil }
+                    if let t { scroll(proxy, t); jump = nil }
                 }
                 .onChange(of: cfg.scrollTarget?.wrappedValue) { _, t in
-                    if let t { proxy.scrollTo(t); cfg.scrollTarget?.wrappedValue = nil }
+                    if let t { scroll(proxy, t); cfg.scrollTarget?.wrappedValue = nil }
                 }
                 .onAppear { if cfg.focusOnAppear { DispatchQueue.main.async { focused = true } } }
             }
@@ -1079,16 +1104,61 @@ struct AIRows<Row: Identifiable, Content: View>: AIListView {
     }
 
     @ViewBuilder private func rowViews(_ rows: [Row], lastID: Row.ID?, reorder: AIListReorderState<Row>?) -> some View {
-        let pad = density.rowPadding
-        ForEach(rows) { r in
-            content(r).font(AIListMetrics.font)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(.vertical, pad)
-                .contentShape(Rectangle())
-                .aiReorderDrag(reorder, r, selection: sel.wrappedValue)
-                .onAppear {
-                    if cfg.hasMore, !cfg.loadingMore, r.id == lastID { cfg.loadMore?() }
-                }
+        // 每行必须包成一个固定的整体：行里有条件分支（拖动那层就有）时，系统定位每一行都要从头数，几千行会卡好几秒
+        ForEach(rows) { r in VStack(spacing: 0) { rowView(r, lastID: lastID, reorder: reorder) } }
+    }
+
+    @ViewBuilder private func menuItems(_ rows: [Row], reorder: AIListReorderState<Row>?) -> some View {
+        if let menu = cfg.menu { menu(rows) }
+        if let reorder { reorder.menu(rows) }
+    }
+
+    private func rowIDs(_ keys: Set<AIListFlatItem<Row>.Key>) -> Set<Row.ID> {
+        Set(keys.compactMap { if case .row(let id) = $0 { id } else { nil } })
+    }
+    private var flatSelection: Binding<Set<AIListFlatItem<Row>.Key>> {
+        let sel = sel
+        return Binding(get: { Set(sel.wrappedValue.map { .row($0) }) }, set: { sel.wrappedValue = rowIDs($0) })
+    }
+
+    private func rowView(_ r: Row, lastID: Row.ID?, reorder: AIListReorderState<Row>?) -> some View {
+        content(r).font(AIListMetrics.font)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.vertical, density.rowPadding)
+            .contentShape(Rectangle())
+            .aiReorderDrag(reorder, r, selection: sel.wrappedValue)
+            .onAppear {
+                if cfg.hasMore, !cfg.loadingMore, r.id == lastID { cfg.loadMore?() }
+            }
+    }
+
+    private func sectionHeader(_ s: AIListSection<Row>) -> some View {
+        HStack(spacing: 12) {
+            if let icon = s.systemImage { Label(s.header, systemImage: icon) } else { Text(s.header) }
+            if let a = s.accessory {
+                Spacer(minLength: 8)
+                a.buttonStyle(.link).font(AIListMetrics.captionFont)
+            }
         }
+    }
+
+    private func flatHeader(_ s: AIListSection<Row>) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            sectionHeader(s).font(.subheadline.weight(.semibold)).foregroundStyle(.secondary)
+            if let note = s.note { note }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.top, 10)
+    }
+
+    private func flat(_ secs: [AIListSection<Row>]) -> [AIListFlatItem<Row>] {
+        secs.flatMap { s in
+            [AIListFlatItem(id: .header(s.id), section: s, row: nil)]
+                + s.rows.map { AIListFlatItem(id: .row($0.id), section: s, row: $0) }
+        }
+    }
+
+    private func scroll(_ proxy: ScrollViewProxy, _ id: Row.ID) {
+        if grouped, cfg.manySections { proxy.scrollTo(AIListFlatItem<Row>.Key.row(id)) } else { proxy.scrollTo(id) }
     }
 }

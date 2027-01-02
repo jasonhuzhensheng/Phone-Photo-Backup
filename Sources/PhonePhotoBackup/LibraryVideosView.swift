@@ -39,18 +39,25 @@ final class LibraryVideoBrowser {
     private(set) var videos: [LibraryVideo] = [] { didSet { refresh() } }
     var order = BackupVideoBrowser.Order.size { didSet { refresh() } }
     private(set) var listed: [LibraryVideo] = []
-    var marked: Set<String> = []
+    private(set) var listedBytes: Int64 = 0
+    /// What the list shows after searching; it gets them page by page.
+    private(set) var shown: [LibraryVideo] = []
+    private(set) var limit = pageSize
+    private static let pageSize = 300
+    var marked: Set<String> = [] { didSet { rows.markedChanged(to: marked) } }
     var selection: Set<String> = []
-    var search = ""
-    private(set) var thumbnails: [String: NSImage] = [:]
+    var search = "" { didSet { if search != oldValue { find() } } }
     private(set) var deleting = false
     private(set) var deleteResult: (count: Int, bytes: Int64)?
     private(set) var deleteError: String?
     @ObservationIgnored private var scanTask: Task<Void, Never>?
-    @ObservationIgnored private var requested: Set<String> = []
+    @ObservationIgnored private let rows = MediaRowStates()
 
     var markedVideos: [LibraryVideo] { videos.filter { marked.contains($0.id) } }
-    var shown: [LibraryVideo] { listed.filter { AIListFilter.matches($0.filename, search) } }
+    var page: [LibraryVideo] { Array(shown.prefix(limit)) }
+    var hasMore: Bool { limit < shown.count }
+    func showMore() { if hasMore { limit += Self.pageSize } }
+    func state(of video: LibraryVideo) -> MediaRowState { rows.state(video.id, marked: marked.contains(video.id)) }
     var isScanning: Bool { if case .scanning = stage { true } else { false } }
 
     func mark(_ list: [LibraryVideo], _ on: Bool) {
@@ -98,10 +105,10 @@ final class LibraryVideoBrowser {
     }
 
     func loadThumbnail(_ video: LibraryVideo) {
-        guard SelfCheck.directory == nil, requested.insert(video.id).inserted else { return }
+        guard SelfCheck.directory == nil, rows.request(video.id) else { return }
         let id = video.id
         PhotoLibraryImporter.thumbnail(of: id) { image in
-            Task { @MainActor in self.thumbnails[id] = image }
+            Task { @MainActor in self.rows.setThumbnail(image, of: id) }
         }
     }
 
@@ -141,6 +148,13 @@ final class LibraryVideoBrowser {
         case .date: videos.sorted { ($0.date ?? .distantPast) > ($1.date ?? .distantPast) }
         case .name: videos.sorted { $0.filename.localizedStandardCompare($1.filename) == .orderedAscending }
         }
+        listedBytes = listed.reduce(0) { $0 + $1.size }
+        find()
+    }
+
+    private func find() {
+        limit = Self.pageSize
+        shown = AIListFilter.terms(search).isEmpty ? listed : listed.filter { AIListFilter.matches($0.filename, search) }
     }
 
     private static let sample: [LibraryVideo] = (0..<12).map { (i: Int) -> LibraryVideo in
@@ -209,10 +223,12 @@ struct LibraryVideosView: View {
                                    description: Text(verbatim: message))
         case .ready:
             VStack(spacing: 0) {
-                AIRows(id: "library-videos", rows: browser.listed, selection: .multi($browser.selection)) { video in
-                    row(video)
+                AIRows(id: "library-videos", rows: browser.page, selection: .multi($browser.selection)) { video in
+                    LibraryVideoRow(video: video, state: browser.state(of: video), browser: browser) { play([video]) }
                 }
-                .search(text: $browser.search, prompt: String(localized: "Search videos")) { $0.filename }
+                .search(text: $browser.search, prompt: String(localized: "Search videos"))
+                .counts(shown: browser.shown.count, total: browser.listed.count)
+                .loadMore(hasMore: browser.hasMore) { browser.showMore() }
                 .typeSelect { $0.filename }
                 .rowMenu { videos in menu(videos) }
                 .onOpen(play)
@@ -223,13 +239,6 @@ struct LibraryVideosView: View {
                 footer.padding(12)
             }
         }
-    }
-
-    private func row(_ video: LibraryVideo) -> some View {
-        let marked = Binding<Bool>(get: { browser.marked.contains(video.id) }, set: { browser.mark([video], $0) })
-        return VideoRow(filename: video.filename, details: video.details, size: video.size,
-                        thumbnail: browser.thumbnails[video.id], marked: marked) { play([video]) }
-            .onAppear { browser.loadThumbnail(video) }
     }
 
     @ViewBuilder private func menu(_ videos: [LibraryVideo]) -> some View {
@@ -263,7 +272,7 @@ struct LibraryVideosView: View {
                 .fixedSize(horizontal: false, vertical: true)
             HStack(spacing: 12) {
                 VStack(alignment: .leading, spacing: 2) {
-                    Text("\(browser.listed.count.formatted()) videos, \(bytes(browser.listed.reduce(0) { $0 + $1.size }))")
+                    Text("\(browser.listed.count.formatted()) videos, \(bytes(browser.listedBytes))")
                     if let result = browser.deleteResult {
                         Text("Moved \(result.count.formatted()) videos (\(bytes(result.bytes))) to Recently Deleted.")
                             .foregroundStyle(.secondary)
@@ -291,6 +300,19 @@ struct LibraryVideosView: View {
     }
 
     private func bytes(_ count: Int64) -> String { ByteCountFormatter.string(fromByteCount: count, countStyle: .file) }
+}
+
+private struct LibraryVideoRow: View {
+    let video: LibraryVideo
+    let state: MediaRowState
+    let browser: LibraryVideoBrowser
+    let play: () -> Void
+
+    var body: some View {
+        VideoRow(filename: video.filename, details: video.details, size: video.size, thumbnail: state.thumbnail,
+                 marked: Binding(get: { state.marked }, set: { browser.mark([video], $0) }), preview: play)
+            .onAppear { browser.loadThumbnail(video) }
+    }
 }
 
 /// Opens the window listing the videos in Photos (menu item and main-window button).

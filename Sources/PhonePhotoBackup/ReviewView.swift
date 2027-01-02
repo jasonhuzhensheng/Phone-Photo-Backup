@@ -22,10 +22,15 @@ final class ReviewSession {
     private(set) var stage = Stage.hashing(done: 0, total: 0)
     private(set) var largeVideos: [PhoneItem] = []
     private(set) var duplicates: [DuplicateGroup] = []
-    var selected: Set<String> = []
+    var selected: Set<String> = [] { didSet { rows.markedChanged(to: selected) } }
     /// Also keep a backup copy of the selected items (recommended).
     var backUpSelected = true
-    private(set) var thumbnails: [String: NSImage] = [:]
+    /// The list shows the duplicates page by page.
+    private(set) var limit = pageSize
+    private static let pageSize = 150
+    var duplicatePage: [DuplicateGroup] { Array(duplicates.prefix(limit)) }
+    var hasMore: Bool { limit < duplicates.count }
+    func showMore() { if hasMore { limit += Self.pageSize } }
     /// True while selected items are being moved to Recently Deleted from the list.
     private(set) var isDeleting = false
     /// The result of the last "Delete Selected Now".
@@ -34,7 +39,8 @@ final class ReviewSession {
     /// Items already deleted from this list; kept out of duplicate results that arrive later.
     @ObservationIgnored private var removed: Set<String> = []
     @ObservationIgnored private var task: Task<Void, Never>?
-    @ObservationIgnored private var requestedThumbnails: Set<String> = []
+    @ObservationIgnored private let rows = MediaRowStates()
+    @ObservationIgnored private var progressShown = ContinuousClock.now
 
     init(deviceID: String, purpose: Purpose) {
         self.deviceID = deviceID
@@ -73,7 +79,7 @@ final class ReviewSession {
                 let groups = try await PhoneReview.findDuplicates(all, hash: { item in
                     try await devices.sha256(deviceID: id, path: item.relativePath, size: item.size)
                 }, progress: { done, total in
-                    Task { @MainActor in self.stage = .hashing(done: done, total: total) }
+                    Task { @MainActor in self.showProgress(done, total) }
                 })
                 await Task.yield()
                 duplicates = groups.compactMap(withoutRemoved)
@@ -86,6 +92,19 @@ final class ReviewSession {
                 ErrorReport.note("手机查重", error)
             }
         }
+    }
+
+    /// At most five times a second: a phone has tens of thousands of files, and each update redraws the list.
+    private func showProgress(_ done: Int, _ total: Int) {
+        guard case .hashing = stage else { return }
+        let now = ContinuousClock.now
+        guard done == 0 || done == total || now - progressShown > .milliseconds(200) else { return }
+        progressShown = now
+        stage = .hashing(done: done, total: total)
+    }
+
+    func state(of item: PhoneItem) -> MediaRowState {
+        rows.state(item.relativePath, marked: selected.contains(item.relativePath))
     }
 
     func cancel() { task?.cancel() }
@@ -120,10 +139,10 @@ final class ReviewSession {
     }
 
     func loadThumbnail(_ path: String, devices: DeviceBrowser) {
-        guard requestedThumbnails.insert(path).inserted else { return }
+        guard rows.request(path) else { return }
         Task {
             if let image = await devices.thumbnail(deviceID: deviceID, path: path) {
-                thumbnails[path] = image
+                rows.setThumbnail(image, of: path)
             }
         }
     }
@@ -133,6 +152,8 @@ final class ReviewSession {
         var seen: Set<String> = []
         return (largeVideos + duplicates.flatMap(\.files)).filter { seen.insert($0.relativePath).inserted }
     }
+
+    var lineCount: Int { largeVideos.count + duplicates.reduce(0) { $0 + $1.files.count } }
 
     func isWholeGroupSelected(_ group: DuplicateGroup) -> Bool {
         group.files.allSatisfy { selected.contains($0.relativePath) }
@@ -175,8 +196,11 @@ struct ReviewSheet: View {
             }
 
             AIRows(id: "review", sections: sections, selection: .multi($highlighted)) { row in
-                ItemRow(row: row, review: review, preview: preview)
+                ItemRow(row: row, state: review.state(of: row.item), review: review, preview: preview)
             }
+            .loadMore(hasMore: review.hasMore) { review.showMore() }
+            .counts(shown: review.lineCount, total: review.lineCount)
+            .manySections()
             .typeSelect { $0.item.filename }
             .rowMenu { rows in
                 let items = rows.map(\.item)
@@ -295,7 +319,7 @@ struct ReviewSheet: View {
                     }
                 },
             AIListSection(String(localized: "Exact duplicates"), id: "duplicates",
-                          rows: review.duplicates.flatMap { group in
+                          rows: review.duplicatePage.flatMap { group in
                               group.files.map { ReviewRow(id: "duplicate/" + $0.id, item: $0, group: group) }
                           })
                 .accessory {
@@ -349,7 +373,8 @@ private struct ReviewRow: Identifiable {
 private struct ItemRow: View {
     @Environment(BackupModel.self) private var model
     let row: ReviewRow
-    @Bindable var review: ReviewSession
+    let state: MediaRowState
+    let review: ReviewSession
     let preview: ([PhoneItem]) -> Void
 
     private var item: PhoneItem { row.item }
@@ -369,7 +394,7 @@ private struct ItemRow: View {
     private var line: some View {
         HStack(spacing: 10) {
             Toggle("", isOn: Binding(
-                get: { review.selected.contains(item.relativePath) },
+                get: { state.marked },
                 set: { if $0 { review.selected.insert(item.relativePath) } else { review.selected.remove(item.relativePath) } }
             ))
             .labelsHidden()
@@ -378,7 +403,7 @@ private struct ItemRow: View {
             Button { preview([item]) } label: {
                 ZStack {
                     RoundedRectangle(cornerRadius: 6).fill(.quaternary)
-                    if let image = review.thumbnails[item.relativePath] {
+                    if let image = state.thumbnail {
                         Image(nsImage: image).resizable().scaledToFill()
                     } else {
                         Image(systemName: item.isVideo ? "video" : "photo")

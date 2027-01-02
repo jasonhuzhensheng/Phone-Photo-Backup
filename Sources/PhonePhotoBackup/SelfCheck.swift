@@ -19,6 +19,9 @@ enum SelfCheck {
                                openPhones: @escaping @MainActor () -> Void) {
         guard let directory else { return }
         let output = URL(fileURLWithPath: directory)
+        if let count = UserDefaults.standard.string(forKey: "PPB_LOAD").flatMap(Int.init) {
+            return checkLoad(count, output: output.appendingPathComponent("load.txt"), openDuplicates: openDuplicates)
+        }
         Task { @MainActor in
             try? await Task.sleep(for: .seconds(1))
             snapshot(output.appendingPathComponent("1-initial.png"))
@@ -69,6 +72,66 @@ enum SelfCheck {
             review.orderFront(nil)
             try? await Task.sleep(for: .seconds(2))
             snapshot(output.appendingPathComponent("5-review.png"), windowID: "review-sample")
+            NSApp.terminate(nil)
+        }
+    }
+
+    /// How long the main thread is busy after each action in the duplicates window with a very long list
+    /// (`-PPB_LOAD <groups>`). While it is busy the mouse does nothing in the app.
+    private static func checkLoad(_ count: Int, output: URL, openDuplicates: @escaping @MainActor () -> Void) {
+        Task { @MainActor in
+            var lines: [String] = []
+            @MainActor func measure(_ name: String, limit: Int, _ action: @MainActor () -> Void) async {
+                let clock = ContinuousClock()
+                let start = clock.now
+                action()
+                var busy = clock.now - start
+                for _ in 0..<40 {
+                    let before = clock.now
+                    try? await Task.sleep(for: .milliseconds(10))
+                    busy += max(.zero, clock.now - before - .milliseconds(15))
+                }
+                let ms = Int(busy / .milliseconds(1))
+                var info = task_vm_info_data_t()
+                var size = mach_msg_type_number_t(MemoryLayout<task_vm_info_data_t>.size / MemoryLayout<natural_t>.size)
+                _ = withUnsafeMutablePointer(to: &info) {
+                    $0.withMemoryRebound(to: integer_t.self, capacity: Int(size)) {
+                        task_info(mach_task_self_, task_flavor_t(TASK_VM_INFO), $0, &size)
+                    }
+                }
+                lines.append("\(ms <= limit ? "ok" : "FAIL") \(name): \(ms) ms, \(info.phys_footprint / 1_048_576) MB")
+                try? lines.joined(separator: "\n").write(to: output, atomically: true, encoding: .utf8)
+            }
+            let browser = DuplicateBrowser.shared
+            try? await Task.sleep(for: .seconds(1))
+            await measure("open window", limit: 1500, openDuplicates)
+            await measure("show \(count) groups", limit: 1500) { browser.showManySamples(count) }
+            for kind in [DuplicateBrowser.Kind.videos, .photos, .all] {
+                await measure("show \(kind.rawValue)", limit: 400) { browser.kind = kind }
+            }
+            for order in [BackupVideoBrowser.Order.date, .name, .size] {
+                await measure("sort by \(order.rawValue)", limit: 400) { browser.order = order }
+            }
+            await measure("unmark one", limit: 150) { browser.mark([browser.listed[0].items[1]], false) }
+            await measure("mark one", limit: 150) { browser.mark([browser.listed[0].items[1]], true) }
+            await measure("search", limit: 400) { browser.search = "IMG_10" }
+            await measure("clear search", limit: 400) { browser.search = "" }
+            await measure("clear all marks", limit: 300) { browser.clearMarks() }
+            await measure("mark identical", limit: 300) { browser.markCertain() }
+            // Scrolled far down: 20 more pages.
+            for page in 1...20 {
+                if page % 5 == 0 {
+                    await measure("load page \(page)", limit: 400) { browser.showMore() }
+                } else {
+                    browser.showMore()
+                    try? await Task.sleep(for: .milliseconds(300))
+                }
+            }
+            await measure("unmark one after 20 pages", limit: 150) { browser.mark([browser.listed[0].items[1]], false) }
+            await measure("clear marks after 20 pages", limit: 300) { browser.clearMarks() }
+            await measure("show videos after 20 pages", limit: 400) { browser.kind = .videos }
+            lines.append("done")
+            try? lines.joined(separator: "\n").write(to: output, atomically: true, encoding: .utf8)
             NSApp.terminate(nil)
         }
     }

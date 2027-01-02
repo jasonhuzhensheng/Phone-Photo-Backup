@@ -8,7 +8,8 @@ Phone Photo Backup 是 macOS 原生应用（Swift 6 + SwiftUI，macOS 14+），�
 
 ## 已完成与验证
 
-- 照片图库一键去重（2027-01-01，2.14.0，分支 `feature/mcp`，见 D015）：`LibraryDuplicates`（判断规则，有单元测试）、`LibraryDedupe`（读图库、比对、删除）、`DuplicatesView`（窗口，⇧⌘D）、MCP 工具 `find_duplicates`。真图库上的删除待用户验收。
+- 照片图库一键去重（2027-01-01，2.14.0，2.14.1 起按文件大小排，分支 `feature/mcp`，见 D015）：`LibraryDuplicates`（判断规则，有单元测试）、`LibraryDedupe`（读图库、比对、删除）、`DuplicatesView`（窗口，⇧⌘D）、MCP 工具 `find_duplicates`。真图库上的删除待用户验收。
+- 大列表不再卡死（2027-01-01，2.14.1）：去重、图库视频、备份视频、备份前检查四处都改成分页给 `AIRows`，每行只看自己的 `MediaRowState`；数字、勾选按钮和删除仍按全部算。自检加 `-PPB_LOAD <组数>` 量主线程忙多久（写 `load.txt`）。⌘A 只选已加载的行。`AIRows` 的每一行必须包成一个固定的整体，行的最外层不能有条件分支，否则翻页会按页数平方变慢（第 20 页 7.9 秒，修后 0.07 秒）；分组多的用 `.manySections()`。自检加了「连续加载 20 页」。`swift test` 87 项通过。
 
 - 剩余时间和断点续传（2027-01-01，2.11.0，分支 `feature/mcp`，见 D014）：备份和导入显示大约还要多久、几点完成、速度；应用或硬盘中途断开后，重开或重新接上会自动接着备，已存的不再读。`swift test` 64 项通过。测试版验证结果见工作日志。真机续传未验证。
 

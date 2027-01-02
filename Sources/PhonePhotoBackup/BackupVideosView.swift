@@ -36,23 +36,28 @@ final class BackupVideoBrowser {
     var folder: String? = "" { didSet { refresh() } }
     var order = Order.size { didSet { refresh() } }
     /// Videos marked to be moved to the Trash, by relative path.
-    var marked: Set<String> = []
+    var marked: Set<String> = [] { didSet { rows.markedChanged(to: marked) } }
     private(set) var tree: VideoFolder?
     private(set) var listed: [BackupVideo] = []
-    private(set) var thumbnails: [String: NSImage] = [:]
-    private(set) var durations: [String: Double] = [:]
+    private(set) var listedBytes: Int64 = 0
+    /// What the list shows after searching, in list order; the preview pages through these.
+    private(set) var shown: [BackupVideo] = []
+    /// The list gets its rows page by page.
+    private(set) var limit = pageSize
+    private static let pageSize = 300
     private(set) var trashResult: (count: Int, bytes: Int64, errors: [String])?
     /// Highlighted rows; separate from `marked`, which is what the check boxes show.
     var selection: Set<String> = []
-    var search = ""
+    var search = "" { didSet { if search != oldValue { find() } } }
     @ObservationIgnored private var task: Task<Void, Never>?
-    @ObservationIgnored private var requested: Set<String> = []
+    @ObservationIgnored private let rows = MediaRowStates()
 
     var markedVideos: [BackupVideo] { videos.filter { marked.contains($0.id) } }
     var markedBytes: Int64 { markedVideos.reduce(0) { $0 + $1.size } }
-    var listedBytes: Int64 { listed.reduce(0) { $0 + $1.size } }
-    /// What the list shows after searching, in list order; the preview pages through these.
-    var shown: [BackupVideo] { listed.filter { AIListFilter.matches(searchText(of: $0), search) } }
+    var page: [BackupVideo] { Array(shown.prefix(limit)) }
+    var hasMore: Bool { limit < shown.count }
+    func showMore() { if hasMore { limit += Self.pageSize } }
+    func state(of video: BackupVideo) -> MediaRowState { rows.state(video.id, marked: marked.contains(video.id)) }
 
     func searchText(of video: BackupVideo) -> String { video.filename + " " + video.folder }
 
@@ -94,17 +99,17 @@ final class BackupVideoBrowser {
 
     /// Thumbnail and length of a video, loaded when its row first appears.
     func loadDetails(_ video: BackupVideo) {
-        guard requested.insert(video.id).inserted else { return }
+        guard rows.request(video.id) else { return }
         let url = video.url
         let id = video.id
         Task {
             let request = QLThumbnailGenerator.Request(fileAt: url, size: CGSize(width: 160, height: 90),
                                                        scale: 2, representationTypes: .thumbnail)
             if let representation = try? await QLThumbnailGenerator.shared.generateBestRepresentation(for: request) {
-                thumbnails[id] = representation.nsImage
+                rows.setThumbnail(representation.nsImage, of: id)
             }
             if let duration = try? await AVURLAsset(url: url).load(.duration), duration.seconds.isFinite {
-                durations[id] = duration.seconds
+                rows.setDuration(duration.seconds, of: id)
             }
         }
     }
@@ -112,7 +117,7 @@ final class BackupVideoBrowser {
     func details(of video: BackupVideo) -> String {
         var parts: [String] = []
         if let date = video.date { parts.append(date.formatted(date: .abbreviated, time: .shortened)) }
-        if let duration = durations[video.id], duration > 0 {
+        if let duration = state(of: video).duration, duration > 0 {
             parts.append(Duration.seconds(duration).formatted(.time(pattern: duration >= 3600 ? .hourMinuteSecond : .minuteSecond)))
         }
         if !video.folder.isEmpty { parts.append(video.folder) }
@@ -153,6 +158,13 @@ final class BackupVideoBrowser {
             list.sort { $0.filename.localizedStandardCompare($1.filename) == .orderedAscending }
         }
         listed = list
+        listedBytes = list.reduce(0) { $0 + $1.size }
+        find()
+    }
+
+    private func find() {
+        limit = Self.pageSize
+        shown = AIListFilter.terms(search).isEmpty ? listed : listed.filter { AIListFilter.matches(searchText(of: $0), search) }
     }
 }
 
@@ -241,15 +253,12 @@ struct BackupVideosView: View {
                                        description: Text(verbatim: message))
             case .ready:
                 VStack(spacing: 0) {
-                    AIRows(id: "backup-videos", rows: browser.listed, selection: .multi($browser.selection)) { video in
-                        VideoRow(filename: video.filename, isLivePhotoVideo: video.isLivePhotoVideo,
-                                 details: browser.details(of: video), size: video.size,
-                                 thumbnail: browser.thumbnails[video.id],
-                                 marked: Binding(get: { browser.marked.contains(video.id) },
-                                                 set: { browser.mark([video], $0) })) { play([video]) }
-                            .onAppear { browser.loadDetails(video) }
+                    AIRows(id: "backup-videos", rows: browser.page, selection: .multi($browser.selection)) { video in
+                        BackupVideoRow(video: video, state: browser.state(of: video), browser: browser) { play([video]) }
                     }
-                    .search(text: $browser.search, prompt: String(localized: "Search videos")) { browser.searchText(of: $0) }
+                    .search(text: $browser.search, prompt: String(localized: "Search videos"))
+                    .counts(shown: browser.shown.count, total: browser.listed.count)
+                    .loadMore(hasMore: browser.hasMore) { browser.showMore() }
                     .typeSelect { $0.filename }
                     .rowMenu { videos in
                         Button("Play") { play(videos) }
@@ -321,6 +330,20 @@ struct BackupVideosView: View {
     }
 
     private func bytes(_ count: Int64) -> String { ByteCountFormatter.string(fromByteCount: count, countStyle: .file) }
+}
+
+private struct BackupVideoRow: View {
+    let video: BackupVideo
+    let state: MediaRowState
+    let browser: BackupVideoBrowser
+    let play: () -> Void
+
+    var body: some View {
+        VideoRow(filename: video.filename, isLivePhotoVideo: video.isLivePhotoVideo, details: browser.details(of: video),
+                 size: video.size, thumbnail: state.thumbnail,
+                 marked: Binding(get: { state.marked }, set: { browser.mark([video], $0) }), preview: play)
+            .onAppear { browser.loadDetails(video) }
+    }
 }
 
 private struct FolderRow: View {

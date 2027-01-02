@@ -115,12 +115,26 @@ struct PreviewEntry: Identifiable {
     let id: String
     let filename: String
     let size: Int64
-    let details: String
+    /// Made only for the item on screen; formatting dates for a whole library takes a while.
+    private let makeDetails: () -> String
     let isVideo: Bool
     /// A file on this Mac. When nil, the preview looks for a backup copy and else reads the phone.
     let fileURL: URL?
     /// An item in the Photos library, by its local identifier.
-    var assetID: String?
+    let assetID: String?
+
+    var details: String { makeDetails() }
+
+    init(id: String, filename: String, size: Int64, details: @autoclosure @escaping () -> String, isVideo: Bool,
+         fileURL: URL?, assetID: String? = nil) {
+        self.id = id
+        self.filename = filename
+        self.size = size
+        makeDetails = details
+        self.isVideo = isVideo
+        self.fileURL = fileURL
+        self.assetID = assetID
+    }
 }
 
 /// Where to read entries that are not files on this Mac.

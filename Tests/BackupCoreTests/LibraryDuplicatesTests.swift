@@ -87,6 +87,12 @@ import Testing
         #expect(removal.unrecognized.map(\.id) == ["c"])
     }
 
+    @Test func largerFilesComeFirstHoweverManyCopies() {
+        let small = LibraryDuplicateGroup(items: ["a", "b", "c", "d"].map { photo($0, size: 60) }, verified: [])
+        let large = LibraryDuplicateGroup(items: ["e", "f"].map { photo($0, size: 100) }, verified: [])
+        #expect([small, large].sorted(by: LibraryDuplicateGroup.largerFirst).map(\.id) == ["e", "a"])
+    }
+
     @Test func theTitleOnlyClaimsWhatWasCompared() {
         func match(_ items: [LibraryEntry], _ verified: Set<String>) -> LibraryDuplicateGroup.Match {
             LibraryDuplicateGroup(items: items, verified: verified).match

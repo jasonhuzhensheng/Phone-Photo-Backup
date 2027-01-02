@@ -58,8 +58,8 @@ public enum PhoneReview {
         return counts.values.flatMap { $0 }.sorted { $0.relativePath < $1.relativePath }
     }
 
-    /// Hashes every candidate with `hash` and groups identical contents. Groups are sorted by the
-    /// space they would free; inside a group the oldest copy comes first.
+    /// Hashes every candidate with `hash` and groups identical contents. Groups are sorted by file
+    /// size, largest first; inside a group the oldest copy comes first.
     public static func findDuplicates(
         _ items: [PhoneItem],
         hash: @Sendable (PhoneItem) async throws -> String,
@@ -84,7 +84,10 @@ public enum PhoneReview {
             }
             return DuplicateGroup(sha256: sha, files: ordered)
         }
-        .sorted { $0.reclaimable == $1.reclaimable ? $0.sha256 < $1.sha256 : $0.reclaimable > $1.reclaimable }
+        .sorted { a, b in
+            if a.keep.size != b.keep.size { return a.keep.size > b.keep.size }
+            return a.files.count == b.files.count ? a.sha256 < b.sha256 : a.files.count > b.files.count
+        }
     }
 
     /// Splits `items` into those with a complete copy in `backupDirectory` (recorded in its manifest

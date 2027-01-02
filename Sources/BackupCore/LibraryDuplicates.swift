@@ -77,6 +77,12 @@ public struct LibraryDuplicateGroup: Identifiable, Sendable, Equatable {
         return items.contains(where: \.isEdited) ? .sameOriginals : .identical
     }
 
+    /// List order: the largest file first, however many copies there are. The copies of a group are the same size.
+    public static func largerFirst(_ a: LibraryDuplicateGroup, _ b: LibraryDuplicateGroup) -> Bool {
+        if a.keeper.size != b.keeper.size { return a.keeper.size > b.keeper.size }
+        return a.items.count == b.items.count ? a.id < b.id : a.items.count > b.items.count
+    }
+
     public init(items: [LibraryEntry], verified: Set<String>) {
         self.items = items
         self.verified = verified
