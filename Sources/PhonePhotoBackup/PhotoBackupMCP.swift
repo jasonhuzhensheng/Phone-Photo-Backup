@@ -454,7 +454,9 @@ extension BackupModel {
             case .ready(let n): "ready (\(n) items)"
             case .failed(let e): "failed: \(e)"
             }
-            return ["name": d.name, "state": state]
+            var phone: [String: Any] = ["name": d.name, "state": state]
+            if let drops = devices.drops[d.id]?.recent(), drops > 0 { phone["usb_drops_last_10_minutes"] = drops }
+            return phone
         }
         if phase == .backingUp, let plan {
             var progress: [String: Any] = ["files_done": processedFiles, "files_total": plan.files.count,

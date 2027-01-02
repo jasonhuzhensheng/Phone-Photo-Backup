@@ -27,6 +27,7 @@
 "The file is no longer on the phone." = "手机上已没有这个文件。";
 "Keep the phone unlocked and connected until the backup finishes." = "备份完成前请保持手机解锁并连接。";
 "Paused: the phone is locked. Unlock it to continue." = "已暂停：手机已锁定，解锁后自动继续。";
+"The USB connection dropped %lld times in the last 10 minutes. Try another cable or another port on the Mac; the backup goes on by itself." = "USB 连接 10 分钟内断开了 %lld 次。请换一根线，或换到 Mac 的另一个接口；接上后会自动接着备份。";
 "Paused: reconnecting to the phone…" = "已暂停：正在重新连接手机…";
 "Paused: the phone was disconnected. Reconnect and unlock it to continue." = "已暂停：手机已断开。重新连接并解锁后自动继续。";
 

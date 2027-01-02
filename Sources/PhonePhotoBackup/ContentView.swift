@@ -530,6 +530,7 @@ private struct StatusPanel: View {
             if model.resumedWithoutDeleting { DeletionSkippedNotice() }
             if case .device = model.source {
                 deviceNotice
+                cableNotice
             }
         }
     }
@@ -539,6 +540,16 @@ private struct StatusPanel: View {
         guard case .device = model.source else { return false }
         if case .ready = model.sourceDevice?.state { return false }
         return true
+    }
+
+    /// Said during a pause and after it: otherwise the cause looks like a fault of the app.
+    @ViewBuilder private var cableNotice: some View {
+        if case .device(let id) = model.source, let drops = model.devices.drops[id], drops.isUnstable() {
+            Label("The USB connection dropped \(drops.recent()) times in the last 10 minutes. Try another cable or another port on the Mac; the backup goes on by itself.",
+                  systemImage: "cable.connector.slash")
+                .font(.caption).foregroundStyle(.orange)
+                .fixedSize(horizontal: false, vertical: true)
+        }
     }
 
     @ViewBuilder private var deviceNotice: some View {

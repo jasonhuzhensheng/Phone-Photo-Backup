@@ -8,6 +8,7 @@ Phone Photo Backup 是 macOS 原生应用（Swift 6 + SwiftUI，macOS 14+），�
 
 ## 已完成与验证
 
+- 手机频繁掉线时更稳（2027-01-01，2.14.2）：实测一次备份 1 小时内 USB 硬件层断开 18 次（系统日志 `hardware connection lost`、`port is powering off`），不是 App 关的会话。改动：掉线不再算文件失败（`DownloadRetry`，掉线上限 12 次、真失败 5 次）；重连后文件数回到上次的数就立即继续，不再等 8 秒（`FileListSettling`）；读列表时每秒最多数两次；10 分钟内掉 3 次就在窗口里提示换线换口（`ConnectionDrops`）。真机上的恢复时间未量。
 - 照片图库一键去重（2027-01-01，2.14.0，2.14.1 起按文件大小排，分支 `feature/mcp`，见 D015）：`LibraryDuplicates`（判断规则，有单元测试）、`LibraryDedupe`（读图库、比对、删除）、`DuplicatesView`（窗口，⇧⌘D）、MCP 工具 `find_duplicates`。真图库上的删除待用户验收。
 - 大列表不再卡死（2027-01-01，2.14.1）：去重、图库视频、备份视频、备份前检查四处都改成分页给 `AIRows`，每行只看自己的 `MediaRowState`；数字、勾选按钮和删除仍按全部算。自检加 `-PPB_LOAD <组数>` 量主线程忙多久（写 `load.txt`）。⌘A 只选已加载的行。`AIRows` 的每一行必须包成一个固定的整体，行的最外层不能有条件分支，否则翻页会按页数平方变慢（第 20 页 7.9 秒，修后 0.07 秒）；分组多的用 `.manySections()`。自检加了「连续加载 20 页」。`swift test` 87 项通过。
 

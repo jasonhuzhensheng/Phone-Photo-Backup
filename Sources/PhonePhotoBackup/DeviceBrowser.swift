@@ -69,6 +69,12 @@ final class DeviceBrowser: NSObject {
     @ObservationIgnored private var progress: [String: (count: Int, since: Date)] = [:]
     /// Devices whose current session has delivered a complete file list.
     @ObservationIgnored private var catalogComplete: Set<String> = []
+    /// File count of the last complete list, kept while the phone is away, so a reconnect is quick.
+    @ObservationIgnored private var lastCount: [String: Int] = [:]
+    /// Devices whose list grew and will be counted again in a moment (see `refreshSoon`).
+    @ObservationIgnored private var refreshPending: Set<String> = []
+    /// USB disconnects per phone, to point out a loose cable or a bad port.
+    private(set) var drops: [String: ConnectionDrops] = [:]
 
     func device(_ id: String) -> Device? { devices.first { $0.id == id } }
 
@@ -108,14 +114,17 @@ final class DeviceBrowser: NSObject {
                 restartSession(camera)
                 continue
             case .reading(let count):
+                let unchanged = progress[id].flatMap { $0.count == count ? now.timeIntervalSince($0.since) : nil } ?? 0
+                if catalogComplete.contains(id),
+                   FileListSettling.isSettled(count: count, unchangedFor: unchanged, lastCount: lastCount[id]) {
+                    Self.log.notice("file list settled: \(count) files")
+                    progress[id] = nil
+                    lastCount[id] = count
+                    update(id) { $0.state = .ready(count: count) }
+                    continue
+                }
                 if let last = progress[id], last.count == count {
                     let stable = now.timeIntervalSince(last.since)
-                    if catalogComplete.contains(id), count > 0, stable >= 8 {
-                        Self.log.info("file list settled: \(count) files")
-                        progress[id] = nil
-                        update(id) { $0.state = .ready(count: count) }
-                        continue
-                    }
                     if catalogComplete.contains(id), count == 0, stable > 15, camera.hasOpenSession {
                         // An empty list right after (re)connecting is not real: read it again.
                         Self.log.info("empty file list; restarting session")
@@ -258,8 +267,14 @@ final class DeviceBrowser: NSObject {
     /// this waits until the phone is back and unlocked, rereads its file list and carries on.
     /// The wait ends only when the file arrives, the file is gone from the phone, or the task is
     /// cancelled (the Stop button).
+    /// Self-check only: a made-up phone whose connection keeps dropping.
+    func showSampleDrops(_ id: String) {
+        guard SelfCheck.directory != nil else { return }
+        for _ in 0..<4 { drops[id, default: ConnectionDrops()].record() }
+    }
+
     func download(deviceID: String, path: String, size: Int64, into directory: URL) async throws -> URL {
-        var failures = 0
+        var retry = DownloadRetry()
         var tried: [ICCameraFile] = []
         while true {
             let file = try await availableFile(deviceID: deviceID, path: path, size: size, avoiding: tried)
@@ -269,12 +284,12 @@ final class DeviceBrowser: NSObject {
                 throw CancellationError()
             } catch {
                 Self.log.error("download failed for \(path, privacy: .private): \(error.localizedDescription, privacy: .public)")
-                failures += 1
                 tried.append(file)
                 // Give the delegate callbacks a moment to report a lock or disconnect.
                 try await Task.sleep(for: .seconds(1.5))
-                guard failures < 5 else { throw error }
-                if isUsable(deviceID) {
+                let usable = isUsable(deviceID)
+                guard retry.shouldRetry(connectionDropped: !usable) else { throw error }
+                if usable {
                     // The object may be left over from an earlier session: read the file list
                     // again and try another object for the same path.
                     catalogs[deviceID] = nil
@@ -308,13 +323,13 @@ final class DeviceBrowser: NSObject {
                 // Prefer an object not tried yet; if all were tried, retry the freshest.
                 let file = candidates.first { candidate in !tried.contains { $0 === candidate } } ?? candidates[0]
                 if let waitingSince {
-                    Self.log.info("device back after \(Date().timeIntervalSince(waitingSince), format: .fixed(precision: 1))s")
+                    Self.log.notice("device back after \(Date().timeIntervalSince(waitingSince), format: .fixed(precision: 1))s")
                 }
                 return file
             }
             if waitingSince == nil {
                 waitingSince = Date()
-                Self.log.info("waiting for the device to reconnect or unlock")
+                Self.log.notice("waiting for the device to reconnect or unlock")
             }
             if let camera = cameras[id], case .connecting = device(id)?.state { openSession(camera) }
             try await Task.sleep(for: .milliseconds(500))
@@ -415,12 +430,26 @@ final class DeviceBrowser: NSObject {
         let id = Self.identifier(device)
         // Ignore a stale object for a phone that has already been re-announced.
         guard let current = cameras[id], current === device else { return }
-        Self.log.info("removed \(device.name ?? "?", privacy: .public)")
+        drops[id, default: ConnectionDrops()].record()
+        Self.log.notice("removed \(device.name ?? "?", privacy: .public)")
         cameras[id] = nil
         catalogs[id] = nil
         opening.remove(id)
         devices.removeAll { $0.id == id }
         onDeviceRemoved?(id)
+    }
+
+    /// An iPhone announces its files in very many small steps, and counting tens of thousands of
+    /// files at each of them slows the listing down: count at most twice a second.
+    private func refreshSoon(_ device: ICDevice) {
+        let id = Self.identifier(device)
+        guard refreshPending.insert(id).inserted else { return }
+        Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .milliseconds(500))
+            guard let self else { return }
+            self.refreshPending.remove(id)
+            if self.cameras[id] === device { self.refresh(device) }
+        }
     }
 
     private func refresh(_ device: ICDevice, catalogComplete: Bool = false) {
@@ -601,11 +630,11 @@ extension DeviceBrowser: ICCameraDeviceDelegate {
     }
 
     nonisolated func cameraDevice(_ camera: ICCameraDevice, didAdd items: [ICCameraItem]) {
-        onMain { self.refresh(camera) }
+        onMain { self.refreshSoon(camera) }
     }
 
     nonisolated func cameraDevice(_ camera: ICCameraDevice, didRemove items: [ICCameraItem]) {
-        onMain { self.refresh(camera) }
+        onMain { self.refreshSoon(camera) }
     }
 
     nonisolated func cameraDevice(_ camera: ICCameraDevice, didReceiveThumbnail thumbnail: CGImage?,

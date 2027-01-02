@@ -1376,6 +1376,16 @@ final class BackupModel {
         importTimeLeft = importing ? TimeLeft(seconds: 5400, finish: .now.addingTimeInterval(5400), bytesPerSecond: 9_000_000) : nil
     }
 
+    /// Self-check only: a backup from a phone whose USB connection keeps dropping.
+    func showSampleUnstablePhone() {
+        guard isSelfCheck else { return }
+        let sample = plan
+        source = .device("sample-cable")
+        plan = sample
+        devices.showSampleDrops("sample-cable")
+        showSampleProgress(true)
+    }
+
     /// Self-check only: made-up phones for the window pictures.
     func showSamplePhones() {
         guard isSelfCheck else { return }
