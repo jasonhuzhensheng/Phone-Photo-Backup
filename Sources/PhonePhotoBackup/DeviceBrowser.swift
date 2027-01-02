@@ -75,8 +75,17 @@ final class DeviceBrowser: NSObject {
     @ObservationIgnored private var refreshPending: Set<String> = []
     /// USB disconnects per phone, to point out a loose cable or a bad port.
     private(set) var drops: [String: ConnectionDrops] = [:]
+    /// Device → path → how often the connection went away while that file was being read.
+    private(set) var lostReading: [String: [String: Int]] = [:]
 
     func device(_ id: String) -> Device? { devices.first { $0.id == id } }
+
+    /// Self-check only: a made-up phone whose connection keeps dropping, perhaps because of `file`.
+    func showSampleDrops(_ id: String, file: String? = nil) {
+        guard SelfCheck.directory != nil else { return }
+        for _ in 0..<4 { drops[id, default: ConnectionDrops()].record() }
+        lostReading[id] = file.map { [$0: 2] }
+    }
 
     func start() {
         guard !browser.isBrowsing else { return }
@@ -267,33 +276,34 @@ final class DeviceBrowser: NSObject {
     /// this waits until the phone is back and unlocked, rereads its file list and carries on.
     /// The wait ends only when the file arrives, the file is gone from the phone, or the task is
     /// cancelled (the Stop button).
-    /// Self-check only: a made-up phone whose connection keeps dropping.
-    func showSampleDrops(_ id: String) {
-        guard SelfCheck.directory != nil else { return }
-        for _ in 0..<4 { drops[id, default: ConnectionDrops()].record() }
-    }
-
+    /// If the connection goes away while this file is being read, it throws `ConnectionLost`,
+    /// so that the file is put off and the others go on.
     func download(deviceID: String, path: String, size: Int64, into directory: URL) async throws -> URL {
-        var retry = DownloadRetry()
+        var failures = 0
         var tried: [ICCameraFile] = []
         while true {
             let file = try await availableFile(deviceID: deviceID, path: path, size: size, avoiding: tried)
             do {
-                return try await requestDownload(file, path: path, into: directory)
+                let url = try await requestDownload(file, path: path, into: directory)
+                lostReading[deviceID]?[path] = nil
+                return url
             } catch is CancellationError {
                 throw CancellationError()
             } catch {
                 Self.log.error("download failed for \(path, privacy: .private): \(error.localizedDescription, privacy: .public)")
                 tried.append(file)
-                // Give the delegate callbacks a moment to report a lock or disconnect.
-                try await Task.sleep(for: .seconds(1.5))
-                let usable = isUsable(deviceID)
-                guard retry.shouldRetry(connectionDropped: !usable) else { throw error }
-                if usable {
-                    // The object may be left over from an earlier session: read the file list
-                    // again and try another object for the same path.
-                    catalogs[deviceID] = nil
+                // Give the delegate callbacks a moment to report a lock or disconnect; the
+                // phone can take a few seconds to go away after the read has failed.
+                for _ in 0..<8 where isUsable(deviceID) { try await Task.sleep(for: .milliseconds(500)) }
+                guard isUsable(deviceID) else {
+                    lostReading[deviceID, default: [:]][path, default: 0] += 1
+                    throw ConnectionLost()
                 }
+                failures += 1
+                guard failures < 5 else { throw error }
+                // The object may be left over from an earlier session: read the file list
+                // again and try another object for the same path.
+                catalogs[deviceID] = nil
             }
         }
     }

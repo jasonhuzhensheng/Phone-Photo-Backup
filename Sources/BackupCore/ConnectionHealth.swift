@@ -21,21 +21,42 @@ public struct ConnectionDrops: Equatable, Sendable {
     public func isUnstable(at now: Date = .now) -> Bool { recent(at: now) >= Self.unstableCount }
 }
 
-/// Decides when to stop retrying one file. A dropped connection is not the file's fault, so it
-/// counts separately and far more patiently; it still has a limit, because a file that breaks the
-/// connection every time must not hold up all the others.
-public struct DownloadRetry: Equatable, Sendable {
-    public static let maxFailures = 5
-    public static let maxDrops = 12
-    public private(set) var failures = 0
-    public private(set) var drops = 0
-
+/// The phone went away while a file was being read. Some files do that every time, whatever the
+/// cable: the phone breaks the connection itself. So the file is put off, not tried again at once.
+public struct ConnectionLost: LocalizedError, Equatable {
     public init() {}
+    public var errorDescription: String? {
+        String(localized: "The phone breaks the connection each time this file is read. Send it to the Mac with AirDrop instead.")
+    }
+}
 
-    /// Records a failed attempt; true when the file should be tried again.
-    public mutating func shouldRetry(connectionDropped: Bool) -> Bool {
-        if connectionDropped { drops += 1 } else { failures += 1 }
-        return failures < Self.maxFailures && drops < Self.maxDrops
+/// Hands out items in order. An item whose reading broke the connection waits until all the
+/// others are done, so it cannot hold them up, and is given up after a few tries.
+public struct PatientQueue<Item> {
+    public static var maxTries: Int { 3 }
+    private let items: [Item]
+    private var index = 0
+    private var postponed: [(item: Item, tries: Int)] = []
+    private var current: (item: Item, tries: Int)?
+
+    public init(_ items: [Item]) { self.items = items }
+
+    public mutating func next() -> Item? {
+        if index < items.count {
+            current = (items[index], 0)
+            index += 1
+        } else {
+            current = postponed.isEmpty ? nil : postponed.removeFirst()
+        }
+        return current?.item
+    }
+
+    /// Puts the item handed out last at the very end; false once it has been tried often enough.
+    public mutating func postpone() -> Bool {
+        guard let current, current.tries + 1 < Self.maxTries else { return false }
+        postponed.append((current.item, current.tries + 1))
+        self.current = nil
+        return true
     }
 }
 

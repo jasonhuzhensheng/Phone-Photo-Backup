@@ -120,7 +120,9 @@ extension BackupEngine {
         var stored = manifest.storedPathsByDigest()
         let total = plan.files.count
 
-        for (offset, file) in plan.files.enumerated() {
+        var queue = PatientQueue(plan.files)
+        var done = 0
+        while let file = queue.next() {
             if isCancelled() {
                 report.cancelled = true
                 break
@@ -149,9 +151,11 @@ extension BackupEngine {
                 }
                 // A drive that is gone would fail every remaining file: stop, and continue later.
                 guard FileManager.default.fileExists(atPath: backupDir) else { throw BackupError(.destinationGone) }
+                if error is ConnectionLost, queue.postpone() { continue }
                 report.errors.append("\(file.relativePath): \(error.localizedDescription)")
             }
-            progress?(offset + 1, total, file, outcome)
+            done += 1
+            progress?(done, total, file, outcome)
         }
 
         manifest.updatedAt = Manifest.timestamp()

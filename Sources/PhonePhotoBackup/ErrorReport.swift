@@ -31,6 +31,7 @@ enum ErrorReport {
         guard !errors.isEmpty else { return }
         let skip = [DeviceBrowser.DeviceError.disconnected, .notReady, .fileMissing].compactMap(\.errorDescription)
             + [BackupError(.sourceChanged), BackupError(.sourceMissing)].compactMap(\.errorDescription)
+            + [ConnectionLost()].compactMap(\.errorDescription)   // 手机自己断开，不是代码问题
         let transientText = BackupError(.downloadIncomplete).errorDescription ?? ""
         var groups: [String: Int] = [:]
         for e in errors {

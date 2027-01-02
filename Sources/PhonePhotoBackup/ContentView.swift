@@ -544,7 +544,12 @@ private struct StatusPanel: View {
 
     /// Said during a pause and after it: otherwise the cause looks like a fault of the app.
     @ViewBuilder private var cableNotice: some View {
-        if case .device(let id) = model.source, let drops = model.devices.drops[id], drops.isUnstable() {
+        if case .device(let id) = model.source, let path = model.devices.lostReading[id]?.first(where: { $0.value > 1 })?.key {
+            Label("The phone breaks the connection when \((path as NSString).lastPathComponent) is read. It is not the cable: this file is left until last and the others go on.",
+                  systemImage: "doc.badge.clock")
+                .font(.caption).foregroundStyle(.orange)
+                .fixedSize(horizontal: false, vertical: true)
+        } else if case .device(let id) = model.source, let drops = model.devices.drops[id], drops.isUnstable() {
             Label("The USB connection dropped \(drops.recent()) times in the last 10 minutes. Try another cable or another port on the Mac; the backup goes on by itself.",
                   systemImage: "cable.connector.slash")
                 .font(.caption).foregroundStyle(.orange)

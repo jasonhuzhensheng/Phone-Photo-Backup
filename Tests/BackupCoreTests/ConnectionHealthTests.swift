@@ -16,25 +16,14 @@ import Testing
         #expect(!drops.isUnstable(at: start + 601))
     }
 
-    @Test func droppedConnectionsDoNotUseUpTheRetriesOfAFile() {
-        var retry = DownloadRetry()
-        for _ in 0..<11 {
-            let again = retry.shouldRetry(connectionDropped: true)
-            #expect(again)
+    @Test func aFileThatBreaksTheConnectionWaitsUntilLastAndIsGivenUp() {
+        var queue = PatientQueue(["a", "bad", "c"])
+        var order: [String] = []
+        while let item = queue.next() {
+            order.append(item)
+            if item == "bad" { _ = queue.postpone() }
         }
-        for _ in 0..<4 {
-            let again = retry.shouldRetry(connectionDropped: false)
-            #expect(again)
-        }
-        let again = retry.shouldRetry(connectionDropped: false)
-        #expect(!again)
-    }
-
-    @Test func aFileThatAlwaysBreaksTheConnectionIsGivenUp() {
-        var retry = DownloadRetry()
-        var tries = 1
-        while retry.shouldRetry(connectionDropped: true) { tries += 1 }
-        #expect(tries == DownloadRetry.maxDrops)
+        #expect(order == ["a", "bad", "c", "bad", "bad"])
     }
 
     @Test func knownCountSettlesAtOnceOthersWait() {

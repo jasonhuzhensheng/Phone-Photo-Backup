@@ -1127,7 +1127,8 @@ final class BackupModel {
                     recordImport(size: waiting.reduce(0) { $0 + $1.phone.size }, files: waiting.count)
                 }
 
-                for item in todo {
+                var queue = PatientQueue(todo)
+                while let item = queue.next() {
                     if Task.isCancelled {
                         result.cancelled = true
                         break
@@ -1148,11 +1149,11 @@ final class BackupModel {
                         continue
                     }
                     var downloaded: [URL] = []
-                    var waiting = false
+                    var waiting = false, postponed = false
                     defer {
                         if !waiting {
                             downloaded.forEach { try? FileManager.default.removeItem(at: $0) }
-                            recordImport(size: item.size)
+                            if !postponed { recordImport(size: item.size) }
                         }
                     }
                     do {
@@ -1189,6 +1190,8 @@ final class BackupModel {
                     } catch is CancellationError {
                         result.cancelled = true
                         break
+                    } catch is ConnectionLost where queue.postpone() {
+                        postponed = true
                     } catch {
                         result.errors.append("\(item.primary.relativePath): \(error.localizedDescription)")
                     }
@@ -1377,12 +1380,12 @@ final class BackupModel {
     }
 
     /// Self-check only: a backup from a phone whose USB connection keeps dropping.
-    func showSampleUnstablePhone() {
+    func showSampleUnstablePhone(file: String? = nil) {
         guard isSelfCheck else { return }
         let sample = plan
         source = .device("sample-cable")
         plan = sample
-        devices.showSampleDrops("sample-cable")
+        devices.showSampleDrops("sample-cable", file: file)
         showSampleProgress(true)
     }
 

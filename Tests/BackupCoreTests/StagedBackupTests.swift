@@ -9,6 +9,8 @@ final class FakeDevice: @unchecked Sendable {
     private var fetchCounts: [String: Int] = [:]
     var truncate: Set<String> = []
     var failing: Set<String> = []
+    /// Path → how many more reads of it break the connection.
+    var breaking: [String: Int] = [:]
 
     init(_ contents: [String: Data]) { self.contents = contents }
 
@@ -21,6 +23,13 @@ final class FakeDevice: @unchecked Sendable {
 
     var fetch: BackupEngine.Fetch {
         { [self] file, directory in
+            let breaks = lock.withLock { () -> Bool in
+                guard let left = breaking[file.relativePath], left > 0 else { return false }
+                breaking[file.relativePath] = left - 1
+                fetchCounts[file.relativePath, default: 0] += 1
+                return true
+            }
+            if breaks { throw ConnectionLost() }
             let (data, cut, fail) = lock.withLock { () -> (Data?, Bool, Bool) in
                 fetchCounts[file.relativePath, default: 0] += 1
                 return (contents[file.relativePath], truncate.contains(file.relativePath), failing.contains(file.relativePath))
@@ -62,6 +71,21 @@ final class DeviceFixture {
 }
 
 @Suite struct StagedBackupTests {
+    @Test func aFileThatBreaksTheConnectionDoesNotHoldUpTheOthers() async throws {
+        let bad = "DCIM/100APPLE/IMG_0001.HEIC"
+        let f = try DeviceFixture()
+        f.device.breaking[bad] = 1
+        let once = try await f.backup()
+        #expect(once.copied == 2 && once.errors.isEmpty)
+        #expect(f.device.fetches(bad) == 2)
+
+        let g = try DeviceFixture()
+        g.device.breaking[bad] = .max
+        let always = try await g.backup()
+        #expect(always.copied == 1 && always.errors.count == 1 && !always.cancelled)
+        #expect(g.device.fetches(bad) == 3)
+    }
+
     @Test func deviceFilesAreCopiedAndRecorded() async throws {
         let f = try DeviceFixture()
         let report = try await f.backup()

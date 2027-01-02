@@ -456,6 +456,8 @@ extension BackupModel {
             }
             var phone: [String: Any] = ["name": d.name, "state": state]
             if let drops = devices.drops[d.id]?.recent(), drops > 0 { phone["usb_drops_last_10_minutes"] = drops }
+            let breaking = (devices.lostReading[d.id] ?? [:]).filter { $0.value > 1 }.keys.sorted()
+            if !breaking.isEmpty { phone["files_that_break_the_connection"] = breaking }
             return phone
         }
         if phase == .backingUp, let plan {
